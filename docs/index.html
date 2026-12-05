@@ -91,6 +91,7 @@ th,td{padding:6px 4px}
 <a href="#3-import-an-existing-project">Import</a>
 <a href="#4-the-cicd-workflow-step-by-step">CI/CD workflow</a>
 <a href="#pipeline-anatomy-the-tekton-building-blocks">Pipelines (Tekton)</a>
+<a href="#customizing-pipelines">Customizing</a>
 <a href="#preview-environments-in-depth">Previews</a>
 <a href="#5-staging-and-production-environments">Staging &amp; production</a>
 <a href="#6-conventions">Conventions</a>
@@ -296,24 +297,147 @@ spec:
           name: &quot;&quot;
   serviceAccountName: tekton-bot
   timeout: 12h0m0s</code></pre></div>
-<p>The single <code>uses:</code> step is expanded at run time into the catalog's real steps, such as <code>git-clone</code>, <code>jx-variables</code>, <code>build-make-build</code>, <code>check-registry</code>, <code>build-container-build</code> and <code>promote-jx-preview</code>. Run <code>jx pipeline effective</code> to see the full list for your repo, because names vary by language pack.</p>
+<p>That trimmed file puts the <code>uses:</code> reference on a step. The files Jenkins X generates for a language pack put it on <code>stepTemplate</code> instead and list the inherited steps by name, as the next subsection shows.</p>
 <p><strong>Looking at runs in the cluster:</strong></p>
 <div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="bash">kubectl -n jx get pipelineruns                      # newest runs and whether they succeeded
 kubectl -n jx get taskruns -l tekton.dev/pipelineRun=&lt;name&gt;
 kubectl -n jx get pods | grep &lt;repo&gt;               # one pod per TaskRun
 jx pipeline log                                     # the friendly way: pick a run, stream every step</code></pre></div>
-<h3 id="customizing-pipelines">Customizing pipelines</h3>
-<p>Start from the smallest change that does the job. Each recipe below edits files in <code>.lighthouse/jenkins-x/</code>. Check every change with <code>jx pipeline lint</code> and <code>jx pipeline effective</code> before pushing.</p>
-<p><strong>1. Add a step.</strong> Append it after the <code>uses:</code> step. It runs after all the inherited steps, in the same pod and workspace. See the preview tests example in the next section.</p>
-<p><strong>2. Change one inherited step.</strong> Run <code>jx pipeline override</code> and pick the pipeline and step. It copies that step's full definition into your file, where you can edit its image, script or environment. Inherited steps you didn't override still come from the catalog and keep receiving updates.</p>
-<p><strong>3. Add environment variables or resources for every step</strong> with <code>stepTemplate</code>:</p>
-<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">        stepTemplate:
-          env:
-          - name: GOFLAGS
-            value: &quot;-mod=mod&quot;
+<h3 id="structure-of-the-default-pipeline-tasks-and-steps">Structure of the default pipeline: tasks and steps</h3>
+<p>A default Jenkins X PipelineRun has <strong>one task</strong>, <code>from-build-pack</code>, and a list of <strong>steps</strong> inside it. Here is the <code>release.yaml</code> an imported Go app gets:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: release
+spec:
+  pipelineSpec:
+    tasks:
+    - name: from-build-pack                 # the one task: one pod
+      resources: {}
+      taskSpec:
+        metadata: {}
+        stepTemplate:                       # defaults applied to every step below
+          image: uses:jenkins-x/jx3-pipeline-catalog/tasks/go/release.yaml@versionStream
+          name: &quot;&quot;
           resources:
-            requests: {cpu: 400m, memory: 512Mi}</code></pre></div>
-<p><strong>4. Add a separate pipeline</strong>, for example a lint check that only runs when someone asks. Add a file such as <code>lint.yaml</code> (a PipelineRun like the one above) and register it in <code>triggers.yaml</code>:</p>
+            requests:                       # CPU and memory for each step container
+              cpu: 400m
+              memory: 600Mi
+          workingDir: /workspace/source
+        steps:                              # names only: their bodies come from the catalog
+        - image: uses:jenkins-x/jx3-pipeline-catalog/tasks/git-clone/git-clone.yaml@versionStream
+          name: &quot;&quot;
+          resources: {}
+        - name: next-version
+          resources: {}
+        - name: jx-variables
+          resources: {}
+        - name: build-make-build
+          resources: {}
+        - name: check-registry
+          resources: {}
+        - name: build-container-build
+          resources: {}
+        - name: promote-changelog
+          resources: {}
+        - name: promote-helm-release
+          resources: {}
+        - name: promote-jx-promote
+          resources: {}
+  podTemplate: {}
+  serviceAccountName: tekton-bot
+  timeout: 12h0m0s</code></pre></div>
+<p>**<code>stepTemplate.image: uses:…</code>** doesn't name a real container image. It points at a Task in the pipeline catalog (<code>tasks/go/release.yaml</code>) that holds the real definitions. When the pipeline runs, each step listed by name is filled in from the catalog step with the same name: its image, script and environment. Your file only decides <strong>which</strong> steps run and <strong>in what order</strong>. The first step has its own <code>uses:</code> because cloning comes from a different catalog Task.</p>
+<p><strong>Using your own images.</strong> Write your own Task with the same step names but your own images and scripts, kept in your own catalog repo. Then point <code>stepTemplate</code> at it, for example <code>uses:my-org/my-pipeline-catalog/tasks/go/release.yaml@v1.0.0</code>.</p>
+<p>**<code>resources</code>** sets CPU and memory for every step container. The defaults won't suit every app:</p>
+<ul><li><strong>Raise</strong> them if a step dies with <code>OOMKilled</code> or exit code 137, or if builds are slow because of CPU throttling.</li><li><strong>Lower</strong> them on a small cluster like the kind lab, where pods can't be scheduled because of <code>Insufficient cpu</code>.</li></ul>
+<p><strong>Release and pull request pipelines run different steps.</strong> Typical Go steps are below. Names vary by language pack and catalog version, so check yours with <code>jx pipeline effective</code>.</p>
+<div class="scroll"><table class="stack"><thead><tr><th>Step</th><th>Release (<code>release.yaml</code>)</th><th>Pull request (<code>pullrequest.yaml</code>)</th><th>What it does</th></tr></thead><tbody><tr><td data-l="Step">clone</td><td data-l="Release (release.yaml)"><code>git-clone</code></td><td data-l="Pull request (pullrequest.yaml)"><code>git-clone-pr</code></td><td data-l="What it does">Check out the merged commit, or the PR merged onto <code>main</code></td></tr><tr><td data-l="Step"><code>next-version</code></td><td data-l="Release (release.yaml)">✓</td><td data-l="Pull request (pullrequest.yaml)"></td><td data-l="What it does">Work out the next semantic version from tags and commits</td></tr><tr><td data-l="Step"><code>jx-variables</code></td><td data-l="Release (release.yaml)">✓</td><td data-l="Pull request (pullrequest.yaml)">✓</td><td data-l="What it does">Write <code>VERSION</code>, <code>APP_NAME</code>, registry and other values to <code>.jx/variables.sh</code></td></tr><tr><td data-l="Step">build and test</td><td data-l="Release (release.yaml)"><code>build-make-build</code></td><td data-l="Pull request (pullrequest.yaml)"><code>build-make-linux</code></td><td data-l="What it does">Compile and run the tests</td></tr><tr><td data-l="Step"><code>check-registry</code></td><td data-l="Release (release.yaml)">✓</td><td data-l="Pull request (pullrequest.yaml)">✓</td><td data-l="What it does">Make sure the image repository exists</td></tr><tr><td data-l="Step"><code>build-container-build</code></td><td data-l="Release (release.yaml)">✓</td><td data-l="Pull request (pullrequest.yaml)">✓</td><td data-l="What it does">Build and push the image (Kaniko)</td></tr><tr><td data-l="Step"><code>promote-changelog</code></td><td data-l="Release (release.yaml)">✓</td><td data-l="Pull request (pullrequest.yaml)"></td><td data-l="What it does">Tag the release and write the changelog to a GitHub Release</td></tr><tr><td data-l="Step"><code>promote-helm-release</code></td><td data-l="Release (release.yaml)">✓</td><td data-l="Pull request (pullrequest.yaml)"></td><td data-l="What it does">Package and publish the Helm chart</td></tr><tr><td data-l="Step"><code>promote-jx-promote</code></td><td data-l="Release (release.yaml)">✓</td><td data-l="Pull request (pullrequest.yaml)"></td><td data-l="What it does">Open the promotion PRs (<code>jx promote --all</code>)</td></tr><tr><td data-l="Step"><code>promote-jx-preview</code></td><td data-l="Release (release.yaml)"></td><td data-l="Pull request (pullrequest.yaml)">✓</td><td data-l="What it does">Create or update the preview environment</td></tr></tbody></table></div>
+<h3 id="customizing-pipelines">Customizing pipelines</h3>
+<p>To change a pipeline, edit the YAML files in <code>.lighthouse/jenkins-x/</code>. Say you imported a JavaScript app: the build pack gave you a pipeline that builds and deploys it, but you need something different. There are four techniques:</p>
+<ol><li><strong>Add variables</strong></li><li><strong>Add a step</strong> (or a whole new task)</li><li><strong>Add a pipeline</strong></li><li><strong>Override a step</strong></li></ol>
+<p>Run <code>jx pipeline lint</code> and <code>jx pipeline effective</code> before every push, so you see the pipeline exactly as it will run.</p>
+<h4 id="1-add-variables">1. Add variables</h4>
+<p>There are three kinds of variables:</p>
+<ul><li><strong>Tekton variables</strong> are replaced before a step starts. Examples: <code>$(params.&lt;name&gt;)</code>, <code>$(context.pipelineRun.name)</code>, <code>$(context.taskRun.name)</code>, <code>$(workspaces.&lt;name&gt;.path)</code>, <code>$(tasks.&lt;task&gt;.results.&lt;name&gt;)</code>.</li><li><strong>Lighthouse parameters</strong> carry the Git details of the run, such as <code>REPO_OWNER</code>, <code>REPO_NAME</code>, <code>PULL_NUMBER</code> and <code>PULL_PULL_SHA</code>. <code>jx pipeline effective</code> shows the full list for your pipeline.</li><li>**<code>.jx/variables.sh</code>** is written by the <code>jx-variables</code> step while the pipeline runs. It holds values such as <code>VERSION</code>, <code>APP_NAME</code> and <code>DOCKER_REGISTRY</code>. A step only sees them after it <strong>sources</strong> the file.</li></ul>
+<p>Each step is a new container and shell, so an <code>export</code> in one step is lost in the next. To pass a value forward, **append it to <code>.jx/variables.sh</code>** and source the file in a later step:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">        - name: create-new-var
+          image: alpine:3.20
+          script: |
+            #!/bin/sh
+            echo &#x27;export MYVAR=foo&#x27; &gt;&gt; .jx/variables.sh
+        - name: access-new-var
+          image: alpine:3.20
+          script: |
+            #!/bin/sh
+            . .jx/variables.sh
+            echo &quot;now we can use variables like this: ${MYVAR}&quot;</code></pre></div>
+<blockquote><p>Some older tutorials name the file <code>.jx/variables</code>. In Jenkins X v3 it is <code>.jx/variables.sh</code>, as the catalog's own steps show with <code>source .jx/variables.sh</code>. Use <code>export</code> so programs started by the script also see the variable.</p></blockquote>
+<h4 id="2-add-a-step-or-a-task">2. Add a step (or a task)</h4>
+<p>A step goes into the <code>steps:</code> list. <strong>Its position decides when it runs</strong>, because steps run strictly in order. To add <code>initialize-env</code> to the release pipeline after the version is known and before the build:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">        steps:
+        - image: uses:jenkins-x/jx3-pipeline-catalog/tasks/git-clone/git-clone.yaml@versionStream
+          name: &quot;&quot;
+          resources: {}
+        - name: next-version
+          resources: {}
+        - name: jx-variables
+          resources: {}
+        - name: initialize-env              # new: VERSION is known, the build hasn&#x27;t started
+          image: alpine:3.20                # a new step needs its own image
+          script: |
+            #!/bin/sh
+            . .jx/variables.sh
+            echo &quot;adding new step: building ${APP_NAME} ${VERSION}&quot;
+            echo &quot;export BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)&quot; &gt;&gt; .jx/variables.sh
+        - name: build-make-build
+          resources: {}
+        # ...remaining steps unchanged</code></pre></div>
+<p>Where to put a new step:</p>
+<div class="scroll"><table><thead><tr><th>The new step needs to…</th><th>Put it</th></tr></thead><tbody><tr><td data-l="The new step needs to…">Read <code>VERSION</code> or <code>APP_NAME</code></td><td data-l="Put it">After <code>jx-variables</code></td></tr><tr><td data-l="The new step needs to…">Change what goes into the image</td><td data-l="Put it">Before <code>build-container-build</code></td></tr><tr><td data-l="The new step needs to…">Run tests against the built code</td><td data-l="Put it">After the build-and-test step</td></tr><tr><td data-l="The new step needs to…">Stop a bad release from being promoted</td><td data-l="Put it">Before <code>promote-jx-promote</code></td></tr><tr><td data-l="The new step needs to…">Test the preview (PR pipeline)</td><td data-l="Put it">After <code>promote-jx-preview</code></td></tr></tbody></table></div>
+<p><strong>Adding a whole task</strong> means a second entry under <code>pipelineSpec.tasks</code> with <code>runAfter: [from-build-pack]</code>. It runs in <strong>its own pod</strong>, so it doesn't see the first task's files unless you share a workspace or clone again. For most needs, a step is simpler.</p>
+<h4 id="3-add-a-pipeline">3. Add a pipeline</h4>
+<p>A new pipeline needs two things:</p>
+<ol><li>a <strong>trigger</strong> in <code>triggers.yaml</code> that says when it runs</li><li>a <strong>pipeline file</strong> (a PipelineRun) that says what it does</li></ol>
+<p>There are two kinds of trigger:</p>
+<div class="scroll"><table class="stack"><thead><tr><th>Section</th><th>When it runs</th><th>Default pipeline</th></tr></thead><tbody><tr><td data-l="Section"><code>presubmits</code></td><td data-l="When it runs">On pull requests, <strong>before</strong> merge</td><td data-l="Default pipeline"><code>pullrequest.yaml</code></td></tr><tr><td data-l="Section"><code>postsubmits</code></td><td data-l="When it runs">On pushes to matching branches, <strong>after</strong> commit</td><td data-l="Default pipeline"><code>release.yaml</code></td></tr></tbody></table></div>
+<p><strong>Example: build and test every push to feature branches.</strong> Add a <code>postsubmits</code> entry:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">  postsubmits:
+  - name: feature
+    context: &quot;feature&quot;
+    source: &quot;feature.yaml&quot;
+    branches:
+    - ^feature/.*       # every branch named feature/...; &quot;^feature$&quot; matches only a branch called &quot;feature&quot;</code></pre></div>
+<p>Then create <code>.lighthouse/jenkins-x/feature.yaml</code>. This one reuses catalog steps by name: clone, variables, then build and test, with no release and no promotion:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: feature
+spec:
+  pipelineSpec:
+    tasks:
+    - name: from-build-pack
+      resources: {}
+      taskSpec:
+        metadata: {}
+        stepTemplate:
+          image: uses:jenkins-x/jx3-pipeline-catalog/tasks/go/pullrequest.yaml@versionStream
+          name: &quot;&quot;
+          resources: {}
+          workingDir: /workspace/source
+        steps:
+        - image: uses:jenkins-x/jx3-pipeline-catalog/tasks/git-clone/git-clone.yaml@versionStream
+          name: &quot;&quot;
+          resources: {}
+        - name: jx-variables
+          resources: {}
+        - name: build-make-linux
+          resources: {}
+  podTemplate: {}
+  serviceAccountName: tekton-bot
+  timeout: 1h0m0s</code></pre></div>
+<p>If the catalog has no steps that fit, write the steps yourself, or add a <code>feature.yaml</code> Task to your own catalog and point <code>uses:</code> at it.</p>
+<p><strong>Example: an on-demand check on PRs.</strong> Add a <code>presubmits</code> entry that runs only when someone asks:</p>
 <div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">  presubmits:
   - name: lint
     context: &quot;lint&quot;
@@ -323,9 +447,25 @@ jx pipeline log                                     # the friendly way: pick a r
     rerun_command: /test lint
     source: &quot;lint.yaml&quot;</code></pre></div>
 <p>Comment <code>/test lint</code> on a PR to run it. Set <code>always_run: true</code> and <code>optional: false</code> to make it a required check.</p>
-<p><strong>5. Pin the catalog version.</strong> <code>@versionStream</code> follows the version your cluster uses. To freeze a pipeline, replace it with a tag or commit of <code>jx3-pipeline-catalog</code>. You stop getting fixes until you change it, so treat that as a deliberate choice.</p>
-<p><strong>6. Give up inheritance entirely.</strong> Copy the whole effective pipeline into the file and delete the <code>uses:</code> line. You then own every step. Do this only when the catalog can't be bent to fit.</p>
-<div class="scroll"><table><thead><tr><th>Want</th><th>Recipe</th></tr></thead><tbody><tr><td data-l="Want">An extra check after the build</td><td data-l="Recipe">1. Add a step</td></tr><tr><td data-l="Want">A different build or test command</td><td data-l="Recipe">2. Override the step</td></tr><tr><td data-l="Want">More memory, a proxy, a flag on every step</td><td data-l="Recipe">3. <code>stepTemplate</code></td></tr><tr><td data-l="Want">An on-demand or optional job</td><td data-l="Recipe">4. New pipeline + trigger</td></tr><tr><td data-l="Want">Nothing changing under you</td><td data-l="Recipe">5. Pin the version</td></tr><tr><td data-l="Want">Full control</td><td data-l="Recipe">6. Copy and own it</td></tr></tbody></table></div>
+<h4 id="4-override-a-step">4. Override a step</h4>
+<p>To change an inherited step, run **<code>jx pipeline override</code><strong> from your local clone. It asks which pipeline and which step, then writes that step's </strong>full definition** into your file, where you can edit it. Steps you don't override keep coming from the catalog and keep getting updates.</p>
+<p>For example, <code>promote-jx-promote</code> in the release pipeline comes out like this. The image tag is whatever your catalog version uses:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">        - image: ghcr.io/jenkins-x-plugins/jx-promote:&lt;version&gt;
+          name: promote-jx-promote
+          resources: {}
+          script: |
+            #!/usr/bin/env sh
+            source .jx/variables.sh
+            jx promote -b --all --timeout 1h --no-poll</code></pre></div>
+<p>To promote this app to staging only, edit the script:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">          script: |
+            #!/usr/bin/env sh
+            source .jx/variables.sh
+            jx promote -b --env staging --timeout 1h --no-poll</code></pre></div>
+<p>The same works for any step: a different build command in <code>build-make-build</code>, extra flags for Kaniko in <code>build-container-build</code>, and so on.</p>
+<h4 id="more-options">More options</h4>
+<ul><li><strong>Same setting for every step:</strong> add <code>env</code> or <code>resources</code> to <code>stepTemplate</code>. For example, <code>env: [{name: GOFLAGS, value: &quot;-mod=mod&quot;}]</code>, or more memory for every step.</li><li><strong>Pin the catalog version:</strong> replace <code>@versionStream</code>, which follows your cluster's version, with a tag or commit of <code>jx3-pipeline-catalog</code>. You stop getting fixes until you change it, so treat that as a deliberate choice.</li><li><strong>Own everything:</strong> copy the whole effective pipeline into the file and remove the <code>uses:</code> references. Do this only when the catalog can't be bent to fit.</li></ul>
+<div class="scroll"><table><thead><tr><th>You want</th><th>Technique</th></tr></thead><tbody><tr><td data-l="You want">A value computed in one step, used in later steps</td><td data-l="Technique">1. Variables in <code>.jx/variables.sh</code></td></tr><tr><td data-l="You want">An extra check or action at a specific point</td><td data-l="Technique">2. Add a step in the right position</td></tr><tr><td data-l="You want">A job for other branches or on demand</td><td data-l="Technique">3. New pipeline + trigger</td></tr><tr><td data-l="You want">A different command in an existing step</td><td data-l="Technique">4. <code>jx pipeline override</code></td></tr><tr><td data-l="You want">More memory or an env var on every step</td><td data-l="Technique"><code>stepTemplate</code></td></tr><tr><td data-l="You want">Nothing changing under you</td><td data-l="Technique">Pin the catalog version</td></tr></tbody></table></div>
 <h3 id="what-happens-on-a-pull-request">What happens on a pull request</h3>
 <ol><li>The developer (or an AI agent) pushes a branch and opens a PR.</li><li>Lighthouse starts <code>pullrequest.yaml</code>: build, unit tests, build the image, push it to the registry.</li><li>A <strong>Preview environment</strong> is created from <code>preview/helmfile.yaml</code>. A bot comment on the PR gives the preview URL.</li><li>Reviewers open the URL and comment <code>/lgtm</code>. An approver from the <code>OWNERS</code> file comments <code>/approve</code>.</li><li>Lighthouse merges the PR once checks pass and the labels are present. This is the "keeper" function.</li></ol>
 <h3 id="preview-environments-in-depth">Preview environments in depth</h3>
@@ -351,7 +491,7 @@ resources:
   requests: {cpu: 50m, memory: 128Mi}
   limits:   {memory: 256Mi}</code></pre></div>
 <h4 id="2-add-system-and-integration-tests-that-run-against-the-preview">2. Add system and integration tests that run against the preview</h4>
-<p>Add steps <strong>after</strong> the step that inherits the catalog pipeline in <code>.lighthouse/jenkins-x/pullrequest.yaml</code>. A failed step fails the PR check, so the PR can't merge:</p>
+<p>Add steps to <code>.lighthouse/jenkins-x/pullrequest.yaml</code> <strong>after the preview is deployed</strong>. If your file lists steps by name (see <a href="#structure-of-the-default-pipeline-tasks-and-steps">Structure of the default pipeline</a>), put them after <code>promote-jx-preview</code>. If it has a single <code>uses:</code> step, as below, put them after that step. A failed step fails the PR check, so the PR can't merge:</p>
 <div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">          steps:
           - image: uses:jenkins-x/jx3-pipeline-catalog/tasks/go/pullrequest.yaml@versionStream
             name: &quot;&quot;
