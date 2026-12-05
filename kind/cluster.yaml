@@ -1,0 +1,31 @@
+# kind cluster for Jenkins X v3.
+# Ingress: ingress-nginx runs on the control-plane node (label ingress-ready=true)
+# and binds hostPorts 80/443 inside the node; they are published on your Mac as
+# 127.0.0.1:9080 / 127.0.0.1:9443 (Docker Desktop without the privileged-port
+# helper cannot bind <1024). Override by editing hostPort below.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: jx
+networking:
+  # keep the API server on localhost only
+  apiServerAddress: "127.0.0.1"
+nodes:
+  - role: control-plane
+    kubeadmConfigPatches:
+      - |
+        kind: InitConfiguration
+        nodeRegistration:
+          kubeletExtraArgs:
+            node-labels: "ingress-ready=true"
+    extraPortMappings:
+      - containerPort: 80
+        hostPort: 9080
+        listenAddress: "127.0.0.1"
+        protocol: TCP
+      - containerPort: 443
+        hostPort: 9443
+        listenAddress: "127.0.0.1"
+        protocol: TCP
+  # Tekton pipelines + kaniko builds are heavy: spread them over workers
+  - role: worker
+  - role: worker

@@ -81,7 +81,7 @@ th,td{padding:6px 4px}
 <div class="wrap">
 <h1>Jenkins X v3: a beginner walkthrough</h1>
 <p class="lede">Every change takes the same route: a pull request gets its own preview, a merge cuts a release, staging updates automatically, and production waits for a human <code>/approve</code>. This guide shows how to get a project onto that route and how to run it, with or without AI coding agents.</p>
-<p class="note">Written for a local kind cluster running Jenkins X v3. The <code>jenkins-x.io/v3/…</code> docs currently redirect to <code>jayex.io/v3/…</code> with the same paths; command flags were checked against those reference pages in December 2026.</p>
+<p class="note">Lab files (kind config, scripts, Makefile): <a href="https://github.com/rozdolsky33/jenkins-x-walkthrough" style="color:inherit;font-weight:600">github.com/rozdolsky33/jenkins-x-walkthrough</a>. Written for a local kind cluster running Jenkins X v3. The <code>jenkins-x.io/v3/…</code> docs currently redirect to <code>jayex.io/v3/…</code> with the same paths; command flags were checked against those reference pages in December 2026.</p>
 <div class="fig" id="route" role="img" aria-label="Delivery route: branch and pull request, PR pipeline, preview environment, review with /lgtm and /approve, merge, release, staging updated automatically, then a manual approval gate before production."><svg id="routeSvg"></svg></div>
 </div>
 </header>
@@ -340,7 +340,7 @@ make up | make logs | make status | make hook | make down</code></pre></div>
 <p>On a PR: <code>/lgtm</code> · <code>/approve</code> · <code>/retest</code> · <code>/hold</code> · <code>/hold cancel</code> · <code>/ok-to-test</code></p>
 </article>
 </main>
-<footer class="band"><div class="wrap">Jenkins X v3 beginner walkthrough · Commands checked against the Jenkins X v3 reference docs, December 2026. Things worth confirming on your own cluster: the <code>PREVIEW_URL</code> variable name (<code>jx pipeline effective</code>) and where your staging and production versions live in the cluster repo.</div></footer>
+<footer class="band"><div class="wrap">Jenkins X v3 beginner walkthrough · <a href="https://github.com/rozdolsky33/jenkins-x-walkthrough" style="color:inherit;font-weight:600">Lab repo on GitHub</a> · Commands checked against the Jenkins X v3 reference docs, December 2026. Things worth confirming on your own cluster: the <code>PREVIEW_URL</code> variable name (<code>jx pipeline effective</code>) and where your staging and production versions live in the cluster repo.</div></footer>
 <script>
 {
 const stations=[

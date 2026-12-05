@@ -1,0 +1,519 @@
+# Jenkins X v3: Beginner Walkthrough
+
+This guide continues from the kind setup in this repo's [README](../README.md). Read it as a web page at [rozdolsky33.github.io/jenkins-x-walkthrough](https://rozdolsky33.github.io/jenkins-x-walkthrough/). It covers:
+
+1. [How Jenkins X works](#1-how-jenkins-x-works)
+2. [Creating a new project (quickstart)](#2-create-a-new-project-quickstart)
+3. [Importing an existing project](#3-import-an-existing-project)
+4. [What the CI/CD workflow does, step by step](#4-the-cicd-workflow-step-by-step)
+5. [Staging and production environments](#5-staging-and-production-environments)
+6. [Jenkins X conventions](#6-conventions)
+7. [Does it make developers faster?](#7-does-jenkins-x-make-developers-faster)
+8. [Using Jenkins X with AI coding agents](#8-using-jenkins-x-with-ai-coding-agents)
+9. [Team standards for shipping fast and safely](#9-team-standards-for-shipping-fast-and-safely)
+10. [Cheat sheet](#10-cheat-sheet)
+
+> **Docs:** `jenkins-x.io/v3/...` currently redirects to `jayex.io/v3/...`. The paths are the same. The command flags below come from those reference pages, checked in December 2026.
+
+---
+
+## 1. How Jenkins X works
+
+Jenkins X is **not** the classic Jenkins server. It runs on Kubernetes and connects four tools through Git:
+
+| Part | What it does |
+|---|---|
+| **Lighthouse** | Receives webhooks from GitHub or GitLab, runs pipelines, and handles ChatOps (`/approve`, `/retest` …) |
+| **Tekton** | Runs every pipeline step as a container in a pod |
+| **Git operator + helmfile** | GitOps: what is in Git is what runs in the cluster |
+| **jx CLI** | Creates and imports projects, promotes releases, shows pipelines and logs |
+
+Everything is driven by Git. You change the cluster by merging a pull request, never by running `kubectl apply` yourself.
+
+```
+                   ┌────────── your app repo ──────────┐
+ developer/agent ─▶ │ branch ─▶ PR ─▶ merge to main     │
+                   └──────┬───────────────┬─────────────┘
+                          │ PR pipeline   │ release pipeline
+                          ▼               ▼
+                   Preview env      tag v1.4.0 + image + chart
+                   (per PR)               │ jx promote --all
+                                          ▼
+                   ┌──────── cluster GitOps repo ────────┐
+                   │ PR "promote myapp to 1.4.0"         │
+                   │  staging:    Auto   → auto-merged   │
+                   │  production: Manual → you /approve  │
+                   └──────────────┬──────────────────────┘
+                                  ▼ git operator applies it
+                         jx-staging / jx-production
+```
+
+There are three kinds of environment:
+
+- **dev**: the `jx` namespace, where Jenkins X itself runs. It is managed by the cluster repo (`$CLUSTER_REPO` in your `.env`).
+- **Preview**: a temporary namespace for each pull request. It is deleted after the PR is merged or closed.
+- **staging / production**: long-lived namespaces (`jx-staging`, `jx-production`) that receive releases through promotion PRs.
+
+---
+
+## 2. Create a new project (quickstart)
+
+Do this after `make up` and `make logs` show the boot job has finished. If you are on kind, also do the webhook step in the README; without it, GitHub cannot trigger pipelines.
+
+```bash
+kubectl config use-context kind-jx
+jx project quickstart
+```
+
+`jx project quickstart` asks you to:
+
+1. pick a quickstart (Go, Node, Spring Boot, Python and others, from the `jenkins-x-quickstarts` GitHub org)
+2. name the app
+3. choose the GitHub owner
+
+It then:
+
+- creates the repo on GitHub and pushes the code
+- adds a `Dockerfile`, a Helm chart in `charts/<app>/`, and pipelines in `.lighthouse/jenkins-x/`
+- opens a PR against the cluster repo to register the app; it waits for that PR by default
+- registers the webhook, so the first release pipeline runs
+
+Watch it run:
+
+```bash
+jx pipeline activities            # recent pipeline runs and their steps
+jx pipeline log                   # pick a run and stream its logs
+jx pipeline grid                  # live view in the terminal
+```
+
+On kind, the dashboard is at `http://dashboard-jx.127.0.0.1.nip.io:9080`.
+
+---
+
+## 3. Import an existing project
+
+Run this from inside your repo:
+
+```bash
+cd ~/code/my-service
+jx project import                         # detects the language and picks a "pack"
+```
+
+Or import by URL, or import many repos at once:
+
+```bash
+jx project import --url https://github.com/<owner>/my-service.git
+jx project import --github --org <owner> --all --filter api-   # every repo whose name matches "api-"
+```
+
+Useful flags:
+
+| Flag | When to use it |
+|---|---|
+| `--pack <name>` | Choose the build pack (e.g. `go`, `javascript`, `maven`) when auto-detection picks the wrong one |
+| `--no-pack` | You already have your own `Dockerfile` and Helm chart and don't want the defaults added |
+| `--dry-run` | See what would change before anything is committed |
+| `--no-start` | Import without starting the first pipeline |
+| `--batch-mode` / `-b` | Don't ask questions (CI or scripts) |
+
+**Before importing an existing app, check:**
+
+- [ ] The app listens on a port that matches the chart's `service.internalPort` and has a health endpoint. Add `/health` or `/healthz` if it doesn't.
+- [ ] If you keep your own `Dockerfile`, it builds with no local state.
+- [ ] Tests run headless with one command (`make test`, `npm test`, `go test ./...`).
+- [ ] Secrets are not in the repo. Jenkins X uses External Secrets; put secret references in the chart's values.
+- [ ] Commit the files the import adds to a branch and **review them like any other code**. They belong to you from now on.
+
+---
+
+## 4. The CI/CD workflow, step by step
+
+Pipelines live in the app repo:
+
+```
+.lighthouse/jenkins-x/
+  triggers.yaml      # which pipeline runs on which event
+  pullrequest.yaml   # runs on every PR
+  release.yaml       # runs on every merge to main
+```
+
+`triggers.yaml` maps events to pipelines:
+
+```yaml
+apiVersion: config.lighthouse.jenkins.io/v1alpha1
+kind: TriggerConfig
+spec:
+  presubmits:            # run on pull requests
+  - name: pr
+    context: "pr"
+    always_run: true
+    optional: false
+    source: "pullrequest.yaml"
+  postsubmits:           # run after merge
+  - name: release
+    context: "release"
+    source: "release.yaml"
+    branches:
+    - ^main$
+    - ^master$
+```
+
+The generated `pullrequest.yaml` and `release.yaml` **reuse** shared pipelines from `jenkins-x/jx3-pipeline-catalog` with `uses:` lines, for example `image: uses:jenkins-x/jx3-pipeline-catalog/tasks/go/pullrequest.yaml@versionStream`. That way you get catalog updates without copying hundreds of lines into every repo. To change a single step:
+
+```bash
+jx pipeline effective     # print the fully resolved pipeline
+jx pipeline override      # copy one step into your file so you can edit it
+jx pipeline lint          # check the files before you push
+```
+
+### What happens on a pull request
+
+1. The developer (or an AI agent) pushes a branch and opens a PR.
+2. Lighthouse starts `pullrequest.yaml`: build, unit tests, build the image, push it to the registry.
+3. A **Preview environment** is created from `preview/helmfile.yaml`. A bot comment on the PR gives the preview URL.
+4. Reviewers open the URL and comment `/lgtm`. An approver from the `OWNERS` file comments `/approve`.
+5. Lighthouse merges the PR once checks pass and the labels are present. This is the "keeper" function.
+
+### Preview environments in depth
+
+A preview is **your app, built from the PR branch, running in its own namespace with its own URL**. Every new push to the PR updates it. It is deleted after the PR is merged or closed.
+
+**How it gets created.** The last step of `pullrequest.yaml` runs `jx preview create`. That creates a `Preview` resource, runs `helmfile sync` on **`preview/helmfile.yaml`** into a namespace such as `jx-<owner>-<repo>-pr-12`, and posts the URL as a PR comment.
+
+#### 1. Make the preview behave like production
+
+`preview/helmfile.yaml` is an ordinary helmfile, so you can add whatever your app depends on next to it:
+
+```yaml
+# preview/helmfile.yaml (trimmed)
+releases:
+- chart: ../charts/myapp            # your app, built from this PR
+  name: preview
+  values:
+  - jx-values.yaml
+  - values.yaml                     # preview-only overrides (see below)
+- chart: oci://registry-1.docker.io/bitnamicharts/postgresql
+  name: db                          # throwaway database for this PR only
+  values:
+  - db-values.yaml                  # e.g. auth.database=myapp, primary.persistence.enabled=false
+```
+
+Keep the preview *shape* close to production (same chart, same probes, same env vars, real dependencies), but make it *small*:
+
+```yaml
+# preview/values.yaml
+replicaCount: 1
+resources:
+  requests: {cpu: 50m, memory: 128Mi}
+  limits:   {memory: 256Mi}
+```
+
+#### 2. Add system and integration tests that run against the preview
+
+Add steps **after** the step that inherits the catalog pipeline in `.lighthouse/jenkins-x/pullrequest.yaml`. A failed step fails the PR check, so the PR can't merge:
+
+```yaml
+          steps:
+          - image: uses:jenkins-x/jx3-pipeline-catalog/tasks/go/pullrequest.yaml@versionStream
+            name: ""
+            resources: {}
+          # --- your additions, run after the preview is deployed ---
+          - name: preview-smoke
+            image: curlimages/curl:8.10.1
+            script: |
+              #!/bin/sh
+              set -e
+              . .jx/variables.sh            # jx preview create writes PREVIEW_URL here
+              curl -fsS --retry 10 --retry-delay 5 "$PREVIEW_URL/healthz"
+          - name: preview-e2e
+            image: mcr.microsoft.com/playwright:v1.49.0-jammy
+            script: |
+              #!/bin/bash
+              set -e
+              . .jx/variables.sh
+              BASE_URL="$PREVIEW_URL" npx playwright test --reporter=line
+```
+
+Run `jx pipeline effective` to confirm the step order and the variable name in your version, and `jx pipeline lint` before you push.
+
+#### 3. Why previews make the team faster, and how to keep them cheap
+
+| Without previews | With previews |
+|---|---|
+| Reviewer checks out the branch and runs it locally | Reviewer (or PM, designer, QA) clicks a link |
+| Bugs found in shared staging after merge, blocking everyone | Bugs found in an isolated environment before merge |
+| A shared "test" environment that people queue for | Each PR has its own environment, so many run in parallel |
+| e2e tests run after merge | e2e tests run before merge and block it |
+| An AI agent can only run unit tests | An agent can test the running app and post the evidence on the PR |
+
+How to keep previews efficient:
+
+- **Small resources.** One replica and low requests in `preview/values.yaml`. Twenty open PRs means twenty copies of your app.
+- **Clean up promptly.** `jx preview gc` deletes previews of merged or closed PRs. It runs in the release pipeline. Add `--gc-drafts` to also delete previews for draft PRs. Running it on a schedule as well catches anything left behind.
+- **Throwaway data.** Use in-cluster databases with no persistent volume, or one shared database with a schema per PR. Never point previews at production data.
+- **Fast pipelines.** Cache dependencies, keep the image small, and put the slow e2e suite last so cheap checks fail first.
+- **Keep PRs small.** Smaller PRs mean shorter-lived previews and less cluster load.
+- **Limit the namespaces.** A `ResourceQuota` and `LimitRange` in preview namespaces stop one PR from starving the cluster. This matters on kind.
+
+### What happens on merge to main
+
+1. `release.yaml` runs. It works out the next **semantic version** from the git tags and commits, then tags `v1.4.0`.
+2. It builds and pushes the image and chart, and writes the changelog to a GitHub Release.
+3. `jx promote --all` opens promotion PRs for each environment (next section).
+4. `jx preview gc` deletes the previews of closed or merged PRs.
+
+---
+
+## 5. Staging and production environments
+
+Environments are set in **`jx-requirements.yml` in the cluster repo**:
+
+```yaml
+apiVersion: core.jenkins-x.io/v4beta1
+kind: Requirements
+spec:
+  environments:
+  - key: dev
+  - key: staging
+    promotionStrategy: Auto      # promotion PR auto-merges once its checks pass
+  - key: production
+    promotionStrategy: Manual    # opens a draft PR that waits for a human
+```
+
+| Strategy | Behaviour |
+|---|---|
+| `Auto` | Every release goes to staging with no one involved |
+| `Manual` | A draft PR is opened. Someone must comment `/approve` and then `/hold cancel` |
+| `Never` | Nothing is promoted automatically |
+
+By default, staging and production are **namespaces in the same cluster** (`jx-staging` and `jx-production`), and their app versions live in the cluster repo under `helmfiles/<namespace>/helmfile.yaml`. A promotion is a PR that changes a version number there.
+
+**Production on a separate cluster.** This is the normal setup for real workloads. The environment points at its own GitOps repo:
+
+```yaml
+  - key: production
+    owner: my-org
+    repository: jx3-prod-cluster
+    remoteCluster: true
+    promotionStrategy: Manual
+```
+
+Install the git operator in the production cluster pointing at `jx3-prod-cluster`. Promotion PRs then go to that repo.
+
+### Promoting by hand
+
+```bash
+jx promote --app myapp --version 1.4.0 --env production
+jx promote --version 1.4.0 --env staging --no-wait     # don't wait for the PR to merge
+jx updatebot sync --source-env staging --target-env production   # copy every staging version to production
+```
+
+**Rolling back** means promoting the previous version, or reverting the promotion PR. Git history is your deployment log.
+
+### Promotion to production, step by step
+
+1. A merge to `main` creates a release, e.g. `v1.4.0`.
+2. The release pipeline runs **`jx promote --all`**, which opens one PR **for each environment** in `jx-requirements.yml`.
+3. **Staging PR:** `Auto`, so it merges once its checks pass, and the git operator deploys it to `jx-staging`.
+4. **Production PR:** `Manual`, so it is opened as a draft. Before approving, check staging: dashboards, error rate, smoke tests.
+5. An approver from `OWNERS` comments `/approve` and then `/hold cancel`. The PR merges and the git operator deploys it to `jx-production`.
+6. If something breaks, revert that PR or promote the previous version.
+
+Each release opens its **own** production PR, so if you skip `v1.4.0` and approve `v1.4.1`, close the old PR. To keep one PR per app that is updated with each new version, set `reusePullRequest: true` in the app's promotion settings (see the Jenkins X environment config docs for the exact file).
+
+### Changing where an app is promoted
+
+- **Turn promotion off for an environment:** remove it from `jx-requirements.yml`, or set `promotionStrategy: Never`.
+- **Change it for one app:** override the promote step in `release.yaml` (`jx pipeline override`) and replace `--all` with explicit targets:
+
+  ```bash
+  jx promote --version "$VERSION" --env staging --batch-mode     # this app goes to staging only
+  ```
+
+- **Per-repo settings:** use `.jx/settings.yaml` (`kind: Settings`) with `promoteEnvironments` or `ignoreDevEnvironments`, e.g. to promote to environments on another cluster.
+
+### Drift between staging and production
+
+With `Manual` production, staging gets every release but production only gets the ones someone approved. Over time the two **drift apart**. Some apps in staging may not exist in production at all, or may be several versions behind. Then production is no longer what you tested.
+
+Fix it with **one sync PR** instead of chasing a PR per app:
+
+```bash
+jx updatebot sync --source-env staging --target-env production
+```
+
+This opens a single PR to production that adds missing apps and brings versions in line with staging. Review it like a release: it is the state you have already tested.
+
+**Team habit:** merge or close production promotion PRs every day, and run the sync before each planned production release. Approving that one sync PR is your release.
+
+---
+
+## 6. Conventions
+
+These are the rules Jenkins X expects, written for a team to adopt:
+
+| Area | Convention |
+|---|---|
+| Branching | Trunk-based: short-lived branches and PRs into `main`. No long-lived `develop` branch |
+| Commits | [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `chore:`, `feat!:`). The release step uses them to bump the semver and write the changelog |
+| Versions | One immutable version per merge (`v1.4.0`), shared by the image tag, chart version and git tag |
+| Config | Everything in Git. Change environments only through PRs to GitOps repos |
+| Review | An `OWNERS` file in each repo lists `approvers` and `reviewers`. `/lgtm` plus `/approve` lets Lighthouse merge |
+| Environments | Previews are disposable. Staging is `Auto`. Production is `Manual` and needs a human approval |
+| Pipelines | Reuse the catalog with `uses:` and override only the steps you must |
+| Secrets | External Secrets backed by a vault or the cloud's secret manager. Never in Git |
+
+Example `OWNERS`:
+
+```yaml
+approvers:
+  - alice
+  - bob
+reviewers:
+  - alice
+  - bob
+  - carol
+```
+
+ChatOps commands you will use every day:
+
+| Command | Effect |
+|---|---|
+| `/lgtm` | Reviewer approval (adds the `lgtm` label) |
+| `/approve` | Approver sign-off. Must be in `OWNERS` |
+| `/hold`, `/hold cancel` | Block or unblock the merge |
+| `/retest`, `/test this`, `/test <context>` | Rerun pipelines |
+| `/override <context>` | Treat a failing check as passed (use sparingly) |
+| `/assign @user`, `/cc @user` | Route the review |
+| `/ok-to-test` | Allow pipelines on a PR from an outside contributor |
+
+---
+
+## 7. Does Jenkins X make developers faster?
+
+Partly. Here is where it helps and where it doesn't.
+
+**Where it helps**
+
+- **Time to first deploy is short.** A new service goes from `jx project quickstart` to a running app in staging with no hand-written pipeline, Dockerfile or chart. That removes platform tickets.
+- **Preview per PR.** Reviewers click a link instead of checking out code. This is the biggest gain in practice, and it also matters for AI agents (§8).
+- **Every merge is a release.** Semantic versioning, changelogs and promotion are automatic, so lead time goes down and the size of each deploy stays small.
+- **GitOps audit trail.** Who deployed what and when is in Git history. Rollback is a revert.
+- **Same path for every service.** One workflow across repos lowers the mental load and makes onboarding faster.
+
+**Where it costs**
+
+- **It needs Kubernetes**, and someone has to run Jenkins X: upgrades, Tekton, Lighthouse, webhooks. Expect real platform work.
+- **Debugging is harder.** A failed step is a pod in Tekton. Learn `jx pipeline log` and `kubectl -n jx get pods`.
+- **The community is smaller** than GitHub Actions + Argo CD or Flux. Check how active the project is before you commit a team to it.
+- **It is opinionated.** It helps teams that accept trunk-based development, semver and GitOps. It fights teams that don't.
+
+**Rule of thumb:** it is worth it with several services on Kubernetes and a team that will follow the conventions. For one or two services, GitHub Actions plus Argo CD is usually less work.
+
+**Measure it**, don't assume it. Track the four DORA metrics before and after you adopt it:
+
+| Metric | Where Jenkins X provides the data |
+|---|---|
+| Deployment frequency | Merged promotion PRs per environment |
+| Lead time for changes | PR opened → production promotion merged |
+| Change failure rate | Reverted or rolled-back promotions ÷ total promotions |
+| Time to restore | Incident start → fix promoted |
+
+---
+
+## 8. Using Jenkins X with AI coding agents
+
+Jenkins X suits agents because **everything is a PR, and every PR gets an automatic, objective check**: pipeline results plus a live preview. An agent can run the whole loop without cluster credentials. The humans keep the decisions that matter.
+
+### The loop
+
+```
+ ┌──────────────────────────────────────────────────────────────────┐
+ │ 1. Issue / spec (human)  →  acceptance criteria + tests to pass  │
+ │ 2. Agent: branch, write a test first, implement, `jx pipeline    │
+ │    lint`, conventional commit, open PR                           │
+ │ 3. Lighthouse: PR pipeline → image → Preview env                 │
+ │ 4. Agent reads results:  checks red? → `jx pipeline log` → fix → │
+ │    push (back to 3)  |  green? → smoke-test the preview URL      │
+ │ 5. Human: review diff + preview  →  /lgtm  /approve              │
+ │ 6. Merge → release v1.x.y → staging (Auto)                       │
+ │ 7. Human: /approve production promotion PR (Manual)              │
+ └──────────────────────────────────────────────────────────────────┘
+          steps 2–4 repeat with no human involved; 5 and 7 are human gates
+```
+
+### Setting it up
+
+1. **Agent instructions in the repo.** Add a `CLAUDE.md` or `AGENTS.md` that says how to build, test and lint, the Conventional Commits rule, "never edit `.lighthouse/` or `charts/` without saying so in the PR", and how to read pipeline output.
+2. **Least privilege.** The agent's GitHub identity can push branches and open PRs. **It must not be in `OWNERS` approvers** and must have no access to the cluster repo or production. Then `/approve` and the production promotion always need a human.
+3. **Use the preview as the agent's test environment.** Have the agent run a smoke test against the preview URL from the PR comment and post the result on the PR. Add an e2e step to `pullrequest.yaml` that tests the preview, so it is enforced and not optional.
+4. **Feed back the pipeline failures.** The agent fetches failure logs (`jx pipeline log`, or the check details on GitHub) and fixes them in a loop. **Cap the loop**, for example 3 attempts, then the agent comments with a summary and asks for help.
+5. **Small PRs.** One task per PR. Small diffs give fast pipelines, quick reviews and easy reverts.
+6. **Run agents in parallel.** Each agent works in its own branch or worktree and gets its own preview, so several features can be built and reviewed at once without blocking each other.
+7. **Label what agents wrote.** Use a commit trailer or a PR label (e.g. `ai-authored`) so you can compare change failure rates for human and agent PRs.
+
+### Checks that let you trust agent output
+
+Add these to `pullrequest.yaml` as required checks:
+
+- unit and integration tests, plus a coverage floor for changed lines
+- lint and format
+- dependency and image vulnerability scan (e.g. Trivy or Grype)
+- secret scanning
+- e2e smoke test against the preview
+- a policy check that fails if a PR from an agent touches `OWNERS`, `.lighthouse/`, or files in the GitOps repo
+
+If a check isn't required, agents and humans will both skip it under pressure.
+
+---
+
+## 9. Team standards for shipping fast and safely
+
+A **definition of done** for any feature, written by a human or an agent:
+
+- [ ] There is an issue with acceptance criteria
+- [ ] Tests are written first, or at least in the same PR
+- [ ] Conventional commit message
+- [ ] PR is under about 400 changed lines and does one thing
+- [ ] All required checks are green, including the preview e2e test
+- [ ] A reviewer looked at the preview, not only the diff
+- [ ] New behaviour is behind a **feature flag** if it is risky. Merge dark and turn it on later
+- [ ] Logs, metrics and an alert exist for the new code path
+- [ ] Rollback is known: revert the promotion PR, or turn off the flag
+
+**Feature flags plus continuous promotion** let unfinished work merge to `main` and reach staging every day without waiting for a release train. That is how trunk-based teams ship quickly.
+
+**Release policy:**
+
+| Environment | Who | When |
+|---|---|---|
+| Preview | automatic | every push to a PR |
+| Staging | automatic (`Auto`) | every merge |
+| Production | human `/approve` (`Manual`) | after staging checks pass. Daily, or more often as confidence grows |
+
+Once your change failure rate stays low, consider moving production to `Auto` for low-risk services and adding a canary or progressive rollout.
+
+---
+
+## 10. Cheat sheet
+
+```bash
+# projects
+jx project quickstart
+jx project import [--pack go] [--dry-run]
+jx project import --github --org <owner> --all --filter <prefix>
+
+# pipelines
+jx pipeline activities | jx pipeline log | jx pipeline grid
+jx pipeline effective | jx pipeline override | jx pipeline lint
+
+# environments
+jx promote --app <app> --version <x.y.z> --env production
+jx updatebot sync --source-env staging --target-env production
+jx preview gc
+
+# cluster (this repo)
+make up | make logs | make status | make hook | make down
+```
+
+On a PR: `/lgtm` · `/approve` · `/retest` · `/hold` · `/hold cancel` · `/ok-to-test`
