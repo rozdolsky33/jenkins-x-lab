@@ -12,7 +12,8 @@ This guide continues from the kind setup in this repo's [README](../README.md). 
 8. [Does it make developers faster?](#8-does-jenkins-x-make-developers-faster)
 9. [Using Jenkins X with AI coding agents](#9-using-jenkins-x-with-ai-coding-agents)
 10. [Team standards for shipping fast and safely](#10-team-standards-for-shipping-fast-and-safely)
-11. [Cheat sheet](#11-cheat-sheet)
+11. [Beyond the basics: platforms, administration, extending, MLOps](#11-beyond-the-basics-platforms-administration-and-extending)
+12. [Cheat sheet](#12-cheat-sheet)
 
 > **Docs:** `jenkins-x.io/v3/...` currently redirects to `jayex.io/v3/...`. The paths are the same. The command flags below come from those reference pages, checked in December 2026.
 
@@ -1130,7 +1131,154 @@ Once your change failure rate stays low, consider moving production to `Auto` fo
 
 ---
 
-## 11. Cheat sheet
+## 11. Beyond the basics: platforms, administration and extending
+
+Sections 1–10 cover the everyday loop: create or import, pipelines, previews, promotion. This section is the next step: running Jenkins X yourself, extending it, and the more specialised features.
+
+By the end of it you can:
+
+- describe the supported platforms
+- outline the core administration tasks
+- explain the ways to extend Jenkins X
+- describe progressive delivery with Jenkins X
+- explain how Jenkins and Jenkins X work together
+- discuss MLOps support
+- find the community and contribute
+
+### Supported platforms
+
+| Platform | Notes |
+|---|---|
+| **GKE** (Google) | The most documented path, and the one many courses use |
+| **EKS** (AWS) | Supported |
+| **AKS** (Azure) | Supported |
+| **OpenShift** | Supported |
+| **On-premises Kubernetes** | Any standard cluster can run it |
+| **Minikube / kind** | For learning only, not production. **This lab uses kind** |
+
+The cloud installs are usually done with Terraform, which creates the cluster, storage buckets and secret manager, then runs `jx admin operator`, the same command `make jx` runs here. See the platform pages in the Jenkins X docs for each provider.
+
+### Administering Jenkins X
+
+Jenkins X is a Kubernetes application, so someone has to look after it. The core tasks:
+
+**Cluster recovery.** Have a written playbook *before* you need it. GitOps makes recovery mostly mechanical, because the cluster repo describes everything:
+
+1. Create a new cluster.
+2. Point the git operator at the **same cluster repo**: `jx admin operator --url <cluster-repo>`, as `make jx` does.
+3. Make sure secrets come back. They live in an external secret store (Vault or a cloud secret manager) through External Secrets, not in the cluster. Back that store up.
+4. Restore anything stateful that isn't in Git, such as databases and persistent volumes, from their own backups.
+5. Check that webhooks and DNS point at the new cluster.
+
+The Jenkins X docs describe a recommended recovery strategy. Use it as your starting point and **rehearse it**. On this lab, `make down && make up` is exactly that rehearsal.
+
+**Migration from v2.** This guide and lab are Jenkins X **v3**. Teams still on v2 (`jx boot`, `jenkins-x.yml`) should follow the official v2-to-v3 migration guide. Imports still read an old `jenkins-x.yml`, but v3 pipelines live in `.lighthouse/`.
+
+**Multi-cluster setup.** This lab runs dev, staging and production in one cluster to save resources. In real use, put **production in its own cluster** for security and stability. Do it with `remoteCluster: true` and a separate GitOps repo for that environment (section 6), plus a git operator installed in the production cluster. The docs include a worked multi-cluster example on Google Cloud.
+
+**Observability.** Monitoring isn't installed by default. You add it by **editing the cluster repo's `helmfile.yaml`** to include the Prometheus and Grafana charts, which is a PR like any other change. Measure two things:
+
+- **Stack health:** Tekton, Lighthouse and the git operator. Failed webhooks and pending pipeline pods are the usual early warnings.
+- **Delivery performance:** pipelines run, PRs merged, deployments per environment, lead time. The Jenkins X docs show an example of collecting these continuous delivery indicators. They map directly onto the DORA metrics in section 8.
+
+**Scaling preview environments.** Previews multiply with open PRs and sit idle most of the time. Options, from simplest to most involved:
+
+| Approach | What it does |
+|---|---|
+| Small resources and `jx preview gc` (section 4) | Fewer and smaller pods; nothing left behind after merge |
+| **Scale to zero** behind a proxy | Idle previews scale down to zero pods and wake on the first request |
+| Pod autoscaling | Busy previews scale up, quiet ones scale down |
+
+The Jenkins X docs and the course use **Osiris** for scale-to-zero: a proxy that scales idle preview pods down and brings them back on demand, combined with a pod autoscaler. **Osiris is no longer maintained** (its repository is archived). For new setups, look at the **KEDA HTTP add-on** or **Knative Serving**, which do the same job and are actively developed.
+
+**Routine upkeep:**
+- Upgrade on a schedule with `jx gitops upgrade`, which opens a PR in the cluster repo.
+- Watch the boot job with `jx admin log` after every cluster repo change.
+- Rotate the bot's Git token before it expires.
+
+### Extending Jenkins X
+
+You've already seen the main extension point: **custom pipeline catalogs and build packs** (section 5). There are three more:
+
+**Quickstarts.** Template projects that `jx project quickstart` creates from. There are about 20 built in, and more over time. **Custom quickstarts** let a team start every new service from its own template, already set up with your logging, health checks and folder layout. Make a template repo, then register your quickstart repos in the cluster repo (the `extensions/` folder, next to `pipeline-catalog.yaml`). The docs explain the exact file.
+
+**Plugins.** The `jx` CLI is **made of plugins**. `jx promote` runs the `jx-promote` binary, `jx preview` runs `jx-preview`, and so on. Each is a separate Go program in the `jenkins-x-plugins` GitHub org. You can write your own in Go to add commands for your team, following the docs' plugin guide. You'll need to know Go.
+
+**Apps (Helm charts).** Extra tools run in the cluster as Helm chart releases, such as monitoring, a chat bot or a database. Three ways to add one:
+
+| Way | How |
+|---|---|
+| Edit a helmfile | Add a release to `helmfiles/<namespace>/helmfile.yaml` in the cluster repo, then open a PR |
+| Use the CLI | `jx gitops helmfile add --chart <repo/chart> --namespace <ns>` makes the same edit for you |
+| From source | Import the app's own repo with `jx project import`; it then builds, releases and promotes like any app |
+
+```yaml
+# helmfiles/monitoring/helmfile.yaml (cluster repo): an app added by hand
+repositories:
+- name: prometheus-community
+  url: https://prometheus-community.github.io/helm-charts
+releases:
+- chart: prometheus-community/kube-prometheus-stack
+  name: kube-prometheus-stack
+  namespace: monitoring
+  values:
+  - values.yaml
+```
+
+Jenkins X v2 used **addons** for this. They're deprecated: in v3, Helm charts are the only way to add apps.
+
+### Progressive delivery
+
+By default, a promotion replaces the old version with the new one all at once. **Progressive delivery** releases gradually instead, and rolls back automatically when metrics get worse:
+
+- **Canary:** send 5%, then 20%, then 50% of traffic to the new version, checking error rate and latency at each step.
+- **Blue/green:** run both versions and switch traffic in one step once the new one is healthy.
+
+With Jenkins X this is usually done with **Flagger**, plus something that can shift traffic: a service mesh such as Istio or Linkerd, or a capable ingress controller. Install them as apps (above). Then add a Flagger `Canary` resource to your app's chart, and each promotion becomes a canary release. Combined with `Manual` production promotion, a human decides *when* to release and Flagger decides *whether* it stays.
+
+The course chapter lists this topic without giving text for it, so this summary comes from general Jenkins X and Flagger practice. Check the Jenkins X docs' progressive delivery page for the currently supported setup.
+
+### Jenkins and Jenkins X together
+
+Many teams have years of classic Jenkins jobs and can't move everything at once. Jenkins X v3 supports running both:
+
+- **Jenkins servers** can be installed and managed through GitOps from the cluster repo, like any other app.
+- **Lighthouse** can trigger jobs on those Jenkins servers from PRs and pushes. Existing Jenkinsfile pipelines keep running while new services use Tekton pipelines.
+- You then move repos one at a time. When a repo is imported into Jenkins X, its Tekton pipeline takes over.
+
+Follow the Jenkins X docs' "Jenkins" getting-started guide for the setup.
+
+### MLOps with Jenkins X
+
+**MLOps** applies CI/CD to machine learning: training, model versioning, release and serving, shared between data scientists and operations. Jenkins X supports it with:
+
+| Feature | Detail |
+|---|---|
+| **ML quickstarts** | `jx project mlquickstart` creates a project from an ML template. These typically set up a training project and a service project that serves the trained model |
+| **Languages** | Python only, as of September 2024 |
+| **Frameworks** | Several ML frameworks; the docs list which ones |
+| **GPUs** | Training steps can request GPUs. See the docs on GPU node pools |
+| **Data** | Two documented approaches: **buckets** (object storage for datasets and model files) and **volumes** (persistent volumes attached to pipeline pods) |
+
+The same flow applies to models: a training run is a pipeline, a trained model is a versioned release, and putting a model into production is a promotion PR that needs approval.
+
+### Community and contributing
+
+- **Code:** the `jenkins-x` and `jenkins-x-plugins` GitHub orgs. Issues and PRs are welcome; docs fixes and quickstarts are a good first contribution.
+- **Chat:** the Jenkins X channels in the Kubernetes Slack workspace (`#jenkins-x-user` for questions, `#jenkins-x-dev` for development). Check the docs' community page for the current channels and meetings.
+- **Docs:** the website source is on GitHub too. Every page has an edit link, so improving a page you found unclear is the easiest place to start.
+
+### Where to go next with this lab
+
+- [ ] Rebuild the lab from scratch with `make down && make up`: your recovery rehearsal
+- [ ] Add Prometheus and Grafana through the cluster repo's helmfile
+- [ ] Fork the pipeline catalog and import a repo with your own pack (section 5)
+- [ ] Move production to a second kind cluster with `remoteCluster: true` (section 6)
+- [ ] Try a Flagger canary on one app
+
+---
+
+## 12. Cheat sheet
 
 ```bash
 # projects
@@ -1146,6 +1294,13 @@ jx pipeline effective | jx pipeline override | jx pipeline lint
 jx promote --app <app> --version <x.y.z> --env production
 jx updatebot sync --source-env staging --target-env production
 jx preview gc
+
+# catalog, extending, admin
+jx project import --pack <name> [--pipeline-catalog-dir <dir>]
+jx project mlquickstart
+jx gitops helmfile add --chart <repo/chart> --namespace <ns>
+jx gitops upgrade
+jx admin log
 
 # cluster (this repo)
 make up | make logs | make status | make hook | make down

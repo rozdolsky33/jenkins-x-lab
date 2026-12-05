@@ -4,7 +4,7 @@ A hands-on lab for learning Jenkins X v3. It spins up a local [kind](https://kin
 
 **Walkthrough:** [rozdolsky33.github.io/jenkins-x-lab](https://rozdolsky33.github.io/jenkins-x-lab/) (source: [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md))
 
-**Lab path:** `make up` (this README) → create or import a project (walkthrough §2–3) → open a PR and watch its preview (§4) → customize pipelines and build packs (§4–5) → merge and promote (§6).
+**Lab path:** `make up` (this README) → create or import a project (walkthrough §2–3) → open a PR and watch its preview (§4) → customize pipelines and build packs (§4–5) → merge and promote (§6) → go further: administration, extending, MLOps (§11).
 
 ## Layout
 
