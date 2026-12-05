@@ -2,7 +2,7 @@
 
 A hands-on lab for learning Jenkins X v3. It spins up a local [kind](https://kind.sigs.k8s.io/) cluster and installs Jenkins X v3 with the GitOps git operator. Then you follow the walkthrough to create or import a project, run CI/CD with preview environments, and promote to staging and production.
 
-**Walkthrough:** [rozdolsky33.github.io/jenkins-x-walkthrough](https://rozdolsky33.github.io/jenkins-x-walkthrough/) (source: [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md))
+**Walkthrough:** [rozdolsky33.github.io/jenkins-x-lab](https://rozdolsky33.github.io/jenkins-x-lab/) (source: [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md))
 
 **Lab path:** `make up` (this README) → create or import a project (walkthrough §2–3) → open a PR and watch its preview (§4) → merge and promote (§5).
 
@@ -83,4 +83,4 @@ gh repo delete $GIT_OWNER/$CLUSTER_REPO   # plus the environment-*-staging / -pr
 
 ## Next steps
 
-Read the [walkthrough](https://rozdolsky33.github.io/jenkins-x-walkthrough/) ([Markdown](docs/WALKTHROUGH.md)) to create or import a project, run CI/CD, set up staging and production promotion, and use Jenkins X with AI coding agents.
+Read the [walkthrough](https://rozdolsky33.github.io/jenkins-x-lab/) ([Markdown](docs/WALKTHROUGH.md)) to create or import a project, run CI/CD, set up staging and production promotion, and use Jenkins X with AI coding agents.

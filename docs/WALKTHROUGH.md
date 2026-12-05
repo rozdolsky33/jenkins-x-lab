@@ -1,6 +1,6 @@
 # Jenkins X v3: Beginner Walkthrough
 
-This guide continues from the kind setup in this repo's [README](../README.md). Read it as a web page at [rozdolsky33.github.io/jenkins-x-walkthrough](https://rozdolsky33.github.io/jenkins-x-walkthrough/). It covers:
+This guide continues from the kind setup in this repo's [README](../README.md). Read it as a web page at [rozdolsky33.github.io/jenkins-x-lab](https://rozdolsky33.github.io/jenkins-x-lab/). It covers:
 
 1. [How Jenkins X works](#1-how-jenkins-x-works)
 2. [Creating a new project (quickstart)](#2-create-a-new-project-quickstart)
