@@ -166,6 +166,224 @@ jx pipeline override      # copy one step into your file so you can edit it
 jx pipeline lint          # check the files before you push
 ```
 
+### Pipeline anatomy: the Tekton building blocks
+
+Jenkins X pipelines **are** Tekton pipelines. Four Tekton objects make up every run. Two are definitions (the recipe) and two are executions (one cooking of the recipe):
+
+| Object | Kind | What it is | In Kubernetes |
+|---|---|---|---|
+| **Task** | definition | An ordered list of **steps**. Each step is a container image plus a command or script. All steps of a task share a workspace, so a file one step writes is there for the next | Becomes **one pod**; each step is **one container** in it, run in order |
+| **Pipeline** | definition | A set of tasks and the order between them (`runAfter`), plus the parameters and workspaces they share. Tasks with no order between them can run in parallel | Nothing runs until something starts it |
+| **TaskRun** | execution | One run of one task, with real parameter values. Records status, start and end times, and each step's result | Creates the pod; logs are the pod's container logs |
+| **PipelineRun** | execution | One run of a whole pipeline. Creates a TaskRun for each task in the right order and reports overall success or failure | The object you look at when "the build failed" |
+
+#### The four objects as standalone YAML
+
+Plain Tekton keeps each object in its own file. Reading them one at a time is the easiest way to learn them. Jenkins X folds them into one file, as shown further down.
+
+**Task**: parameters, a workspace, and steps.
+
+```yaml
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: go-test
+spec:
+  params:                      # inputs, with optional defaults
+  - name: package
+    type: string
+    default: ./...
+  workspaces:                  # shared storage the caller must provide
+  - name: source
+  steps:                       # run in order, one container each, all in one pod
+  - name: vet
+    image: golang:1.23
+    workingDir: $(workspaces.source.path)
+    script: go vet $(params.package)
+  - name: test
+    image: golang:1.23
+    workingDir: $(workspaces.source.path)
+    script: go test $(params.package)
+```
+
+> Older tutorials also list **resources** (PipelineResources) as part of a Task. Tekton deprecated and then removed them. Use **params**, **workspaces** and **results** instead.
+
+**Pipeline**: tasks, their order, and conditions on when they run.
+
+```yaml
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: build-and-test
+spec:
+  params:
+  - name: repo-url
+    type: string
+  - name: push
+    type: string
+    default: "false"
+  workspaces:
+  - name: shared               # passed to every task that needs the code
+  tasks:
+  - name: clone
+    taskRef: {name: git-clone} # from the Tekton catalog
+    params:
+    - {name: url, value: $(params.repo-url)}
+    workspaces:
+    - {name: output, workspace: shared}
+  - name: test
+    runAfter: [clone]          # order: test waits for clone
+    taskRef: {name: go-test}
+    workspaces:
+    - {name: source, workspace: shared}
+  - name: push-image
+    runAfter: [test]
+    when:                      # execution condition: skipped unless push=true
+    - {input: $(params.push), operator: in, values: ["true"]}
+    taskRef: {name: build-image}   # your own image-building Task
+    workspaces:
+    - {name: source, workspace: shared}
+```
+
+**TaskRun**: runs one Task by itself, with no Pipeline. Handy for testing a Task on its own.
+
+```yaml
+apiVersion: tekton.dev/v1
+kind: TaskRun
+metadata:
+  generateName: go-test-run-   # Kubernetes adds a random suffix per run
+spec:
+  taskRef:
+    name: go-test
+  params:
+  - {name: package, value: ./pkg/...}
+  workspaces:
+  - name: source
+    persistentVolumeClaim:
+      claimName: my-service-src    # a volume that already holds the code
+```
+
+**PipelineRun**: the starting point. It either *references* a Pipeline by name, as here, or *embeds* the whole Pipeline under `pipelineSpec`, which is what Jenkins X does.
+
+```yaml
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: build-and-test-run-
+spec:
+  pipelineRef:
+    name: build-and-test       # reference to the Pipeline above
+  params:
+  - {name: repo-url, value: "https://github.com/<owner>/my-service.git"}
+  - {name: push, value: "false"}
+  workspaces:
+  - name: shared
+    volumeClaimTemplate:       # a fresh volume for each run, deleted with the run
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 1Gi
+```
+
+**Try it on the lab cluster.** Tekton is already installed by Jenkins X. Install the catalog's `git-clone` Task, apply the Task and Pipeline above, then start a run. **Delete the `push-image` task from the Pipeline first**, or define a small Task named `build-image`. Tekton checks that every referenced Task exists when the run starts, even one its `when` condition would skip.
+
+```bash
+kubectl create namespace tekton-lab
+kubectl -n tekton-lab apply -f https://raw.githubusercontent.com/tektoncd/catalog/main/task/git-clone/0.9/git-clone.yaml
+kubectl -n tekton-lab apply -f task.yaml -f pipeline.yaml
+kubectl -n tekton-lab create -f pipelinerun.yaml    # create, not apply: generateName needs it
+kubectl -n tekton-lab get pipelineruns,taskruns,pods
+```
+
+
+**How a Git event becomes pods:**
+
+```
+GitHub webhook ─▶ Lighthouse ─▶ LighthouseJob ─▶ PipelineRun ─▶ TaskRun(s) ─▶ Pod(s)
+  (PR opened,      (matches        (one per          (from            (one per      (one container
+   push, /retest)   triggers.yaml)  trigger)          pullrequest.yaml) task)        per step)
+```
+
+**Where each object lives in your repo.** `pullrequest.yaml` and `release.yaml` are not separate Task and Pipeline files. Each is a **PipelineRun with everything embedded in it**: the Pipeline goes inline under `pipelineSpec`, and each Task inline under `taskSpec`. Trimmed, a generated file looks like this:
+
+```yaml
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun                 # the execution Lighthouse creates on each PR
+metadata:
+  name: pullrequest
+spec:
+  pipelineSpec:                   # the Pipeline, inline
+    tasks:
+    - name: from-build-pack       # one Task...
+      taskSpec:                   # ...defined inline
+        stepTemplate:
+          workingDir: /workspace/source   # every step starts in the cloned repo
+        steps:                    # the steps: one container each
+        - image: uses:jenkins-x/jx3-pipeline-catalog/tasks/go/pullrequest.yaml@versionStream
+          name: ""
+  serviceAccountName: tekton-bot
+  timeout: 12h0m0s
+```
+
+The single `uses:` step is expanded at run time into the catalog's real steps, such as `git-clone`, `jx-variables`, `build-make-build`, `check-registry`, `build-container-build` and `promote-jx-preview`. Run `jx pipeline effective` to see the full list for your repo, because names vary by language pack.
+
+**Looking at runs in the cluster:**
+
+```bash
+kubectl -n jx get pipelineruns                      # newest runs and whether they succeeded
+kubectl -n jx get taskruns -l tekton.dev/pipelineRun=<name>
+kubectl -n jx get pods | grep <repo>               # one pod per TaskRun
+jx pipeline log                                     # the friendly way: pick a run, stream every step
+```
+
+### Customizing pipelines
+
+Start from the smallest change that does the job. Each recipe below edits files in `.lighthouse/jenkins-x/`. Check every change with `jx pipeline lint` and `jx pipeline effective` before pushing.
+
+**1. Add a step.** Append it after the `uses:` step. It runs after all the inherited steps, in the same pod and workspace. See the preview tests example in the next section.
+
+**2. Change one inherited step.** Run `jx pipeline override` and pick the pipeline and step. It copies that step's full definition into your file, where you can edit its image, script or environment. Inherited steps you didn't override still come from the catalog and keep receiving updates.
+
+**3. Add environment variables or resources for every step** with `stepTemplate`:
+
+```yaml
+        stepTemplate:
+          env:
+          - name: GOFLAGS
+            value: "-mod=mod"
+          resources:
+            requests: {cpu: 400m, memory: 512Mi}
+```
+
+**4. Add a separate pipeline**, for example a lint check that only runs when someone asks. Add a file such as `lint.yaml` (a PipelineRun like the one above) and register it in `triggers.yaml`:
+
+```yaml
+  presubmits:
+  - name: lint
+    context: "lint"
+    always_run: false                         # don't run on every push
+    optional: true                            # don't block the merge
+    trigger: (?m)^/test( all| lint),?(\s+|$)
+    rerun_command: /test lint
+    source: "lint.yaml"
+```
+
+Comment `/test lint` on a PR to run it. Set `always_run: true` and `optional: false` to make it a required check.
+
+**5. Pin the catalog version.** `@versionStream` follows the version your cluster uses. To freeze a pipeline, replace it with a tag or commit of `jx3-pipeline-catalog`. You stop getting fixes until you change it, so treat that as a deliberate choice.
+
+**6. Give up inheritance entirely.** Copy the whole effective pipeline into the file and delete the `uses:` line. You then own every step. Do this only when the catalog can't be bent to fit.
+
+| Want | Recipe |
+|---|---|
+| An extra check after the build | 1. Add a step |
+| A different build or test command | 2. Override the step |
+| More memory, a proxy, a flag on every step | 3. `stepTemplate` |
+| An on-demand or optional job | 4. New pipeline + trigger |
+| Nothing changing under you | 5. Pin the version |
+| Full control | 6. Copy and own it |
+
 ### What happens on a pull request
 
 1. The developer (or an AI agent) pushes a branch and opens a PR.

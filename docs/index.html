@@ -90,6 +90,7 @@ th,td{padding:6px 4px}
 <a href="#2-create-a-new-project-quickstart">New project</a>
 <a href="#3-import-an-existing-project">Import</a>
 <a href="#4-the-cicd-workflow-step-by-step">CI/CD workflow</a>
+<a href="#pipeline-anatomy-the-tekton-building-blocks">Pipelines (Tekton)</a>
 <a href="#preview-environments-in-depth">Previews</a>
 <a href="#5-staging-and-production-environments">Staging &amp; production</a>
 <a href="#6-conventions">Conventions</a>
@@ -175,6 +176,156 @@ spec:
 <div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="bash">jx pipeline effective     # print the fully resolved pipeline
 jx pipeline override      # copy one step into your file so you can edit it
 jx pipeline lint          # check the files before you push</code></pre></div>
+<h3 id="pipeline-anatomy-the-tekton-building-blocks">Pipeline anatomy: the Tekton building blocks</h3>
+<p>Jenkins X pipelines <strong>are</strong> Tekton pipelines. Four Tekton objects make up every run. Two are definitions (the recipe) and two are executions (one cooking of the recipe):</p>
+<div class="scroll"><table class="stack"><thead><tr><th>Object</th><th>Kind</th><th>What it is</th><th>In Kubernetes</th></tr></thead><tbody><tr><td data-l="Object"><strong>Task</strong></td><td data-l="Kind">definition</td><td data-l="What it is">An ordered list of <strong>steps</strong>. Each step is a container image plus a command or script. All steps of a task share a workspace, so a file one step writes is there for the next</td><td data-l="In Kubernetes">Becomes <strong>one pod</strong>; each step is <strong>one container</strong> in it, run in order</td></tr><tr><td data-l="Object"><strong>Pipeline</strong></td><td data-l="Kind">definition</td><td data-l="What it is">A set of tasks and the order between them (<code>runAfter</code>), plus the parameters and workspaces they share. Tasks with no order between them can run in parallel</td><td data-l="In Kubernetes">Nothing runs until something starts it</td></tr><tr><td data-l="Object"><strong>TaskRun</strong></td><td data-l="Kind">execution</td><td data-l="What it is">One run of one task, with real parameter values. Records status, start and end times, and each step's result</td><td data-l="In Kubernetes">Creates the pod; logs are the pod's container logs</td></tr><tr><td data-l="Object"><strong>PipelineRun</strong></td><td data-l="Kind">execution</td><td data-l="What it is">One run of a whole pipeline. Creates a TaskRun for each task in the right order and reports overall success or failure</td><td data-l="In Kubernetes">The object you look at when "the build failed"</td></tr></tbody></table></div>
+<h4 id="the-four-objects-as-standalone-yaml">The four objects as standalone YAML</h4>
+<p>Plain Tekton keeps each object in its own file. Reading them one at a time is the easiest way to learn them. Jenkins X folds them into one file, as shown further down.</p>
+<p><strong>Task</strong>: parameters, a workspace, and steps.</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: go-test
+spec:
+  params:                      # inputs, with optional defaults
+  - name: package
+    type: string
+    default: ./...
+  workspaces:                  # shared storage the caller must provide
+  - name: source
+  steps:                       # run in order, one container each, all in one pod
+  - name: vet
+    image: golang:1.23
+    workingDir: $(workspaces.source.path)
+    script: go vet $(params.package)
+  - name: test
+    image: golang:1.23
+    workingDir: $(workspaces.source.path)
+    script: go test $(params.package)</code></pre></div>
+<blockquote><p>Older tutorials also list <strong>resources</strong> (PipelineResources) as part of a Task. Tekton deprecated and then removed them. Use <strong>params</strong>, <strong>workspaces</strong> and <strong>results</strong> instead.</p></blockquote>
+<p><strong>Pipeline</strong>: tasks, their order, and conditions on when they run.</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: build-and-test
+spec:
+  params:
+  - name: repo-url
+    type: string
+  - name: push
+    type: string
+    default: &quot;false&quot;
+  workspaces:
+  - name: shared               # passed to every task that needs the code
+  tasks:
+  - name: clone
+    taskRef: {name: git-clone} # from the Tekton catalog
+    params:
+    - {name: url, value: $(params.repo-url)}
+    workspaces:
+    - {name: output, workspace: shared}
+  - name: test
+    runAfter: [clone]          # order: test waits for clone
+    taskRef: {name: go-test}
+    workspaces:
+    - {name: source, workspace: shared}
+  - name: push-image
+    runAfter: [test]
+    when:                      # execution condition: skipped unless push=true
+    - {input: $(params.push), operator: in, values: [&quot;true&quot;]}
+    taskRef: {name: build-image}   # your own image-building Task
+    workspaces:
+    - {name: source, workspace: shared}</code></pre></div>
+<p><strong>TaskRun</strong>: runs one Task by itself, with no Pipeline. Handy for testing a Task on its own.</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">apiVersion: tekton.dev/v1
+kind: TaskRun
+metadata:
+  generateName: go-test-run-   # Kubernetes adds a random suffix per run
+spec:
+  taskRef:
+    name: go-test
+  params:
+  - {name: package, value: ./pkg/...}
+  workspaces:
+  - name: source
+    persistentVolumeClaim:
+      claimName: my-service-src    # a volume that already holds the code</code></pre></div>
+<p><strong>PipelineRun</strong>: the starting point. It either <em>references</em> a Pipeline by name, as here, or <em>embeds</em> the whole Pipeline under <code>pipelineSpec</code>, which is what Jenkins X does.</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: build-and-test-run-
+spec:
+  pipelineRef:
+    name: build-and-test       # reference to the Pipeline above
+  params:
+  - {name: repo-url, value: &quot;https://github.com/&lt;owner&gt;/my-service.git&quot;}
+  - {name: push, value: &quot;false&quot;}
+  workspaces:
+  - name: shared
+    volumeClaimTemplate:       # a fresh volume for each run, deleted with the run
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 1Gi</code></pre></div>
+<p><strong>Try it on the lab cluster.</strong> Tekton is already installed by Jenkins X. Install the catalog's <code>git-clone</code> Task, apply the Task and Pipeline above, then start a run. **Delete the <code>push-image</code> task from the Pipeline first**, or define a small Task named <code>build-image</code>. Tekton checks that every referenced Task exists when the run starts, even one its <code>when</code> condition would skip.</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="bash">kubectl create namespace tekton-lab
+kubectl -n tekton-lab apply -f https://raw.githubusercontent.com/tektoncd/catalog/main/task/git-clone/0.9/git-clone.yaml
+kubectl -n tekton-lab apply -f task.yaml -f pipeline.yaml
+kubectl -n tekton-lab create -f pipelinerun.yaml    # create, not apply: generateName needs it
+kubectl -n tekton-lab get pipelineruns,taskruns,pods</code></pre></div>
+<p><strong>How a Git event becomes pods:</strong></p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="">GitHub webhook ─▶ Lighthouse ─▶ LighthouseJob ─▶ PipelineRun ─▶ TaskRun(s) ─▶ Pod(s)
+  (PR opened,      (matches        (one per          (from            (one per      (one container
+   push, /retest)   triggers.yaml)  trigger)          pullrequest.yaml) task)        per step)</code></pre></div>
+<p><strong>Where each object lives in your repo.</strong> <code>pullrequest.yaml</code> and <code>release.yaml</code> are not separate Task and Pipeline files. Each is a <strong>PipelineRun with everything embedded in it</strong>: the Pipeline goes inline under <code>pipelineSpec</code>, and each Task inline under <code>taskSpec</code>. Trimmed, a generated file looks like this:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">apiVersion: tekton.dev/v1beta1
+kind: PipelineRun                 # the execution Lighthouse creates on each PR
+metadata:
+  name: pullrequest
+spec:
+  pipelineSpec:                   # the Pipeline, inline
+    tasks:
+    - name: from-build-pack       # one Task...
+      taskSpec:                   # ...defined inline
+        stepTemplate:
+          workingDir: /workspace/source   # every step starts in the cloned repo
+        steps:                    # the steps: one container each
+        - image: uses:jenkins-x/jx3-pipeline-catalog/tasks/go/pullrequest.yaml@versionStream
+          name: &quot;&quot;
+  serviceAccountName: tekton-bot
+  timeout: 12h0m0s</code></pre></div>
+<p>The single <code>uses:</code> step is expanded at run time into the catalog's real steps, such as <code>git-clone</code>, <code>jx-variables</code>, <code>build-make-build</code>, <code>check-registry</code>, <code>build-container-build</code> and <code>promote-jx-preview</code>. Run <code>jx pipeline effective</code> to see the full list for your repo, because names vary by language pack.</p>
+<p><strong>Looking at runs in the cluster:</strong></p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="bash">kubectl -n jx get pipelineruns                      # newest runs and whether they succeeded
+kubectl -n jx get taskruns -l tekton.dev/pipelineRun=&lt;name&gt;
+kubectl -n jx get pods | grep &lt;repo&gt;               # one pod per TaskRun
+jx pipeline log                                     # the friendly way: pick a run, stream every step</code></pre></div>
+<h3 id="customizing-pipelines">Customizing pipelines</h3>
+<p>Start from the smallest change that does the job. Each recipe below edits files in <code>.lighthouse/jenkins-x/</code>. Check every change with <code>jx pipeline lint</code> and <code>jx pipeline effective</code> before pushing.</p>
+<p><strong>1. Add a step.</strong> Append it after the <code>uses:</code> step. It runs after all the inherited steps, in the same pod and workspace. See the preview tests example in the next section.</p>
+<p><strong>2. Change one inherited step.</strong> Run <code>jx pipeline override</code> and pick the pipeline and step. It copies that step's full definition into your file, where you can edit its image, script or environment. Inherited steps you didn't override still come from the catalog and keep receiving updates.</p>
+<p><strong>3. Add environment variables or resources for every step</strong> with <code>stepTemplate</code>:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">        stepTemplate:
+          env:
+          - name: GOFLAGS
+            value: &quot;-mod=mod&quot;
+          resources:
+            requests: {cpu: 400m, memory: 512Mi}</code></pre></div>
+<p><strong>4. Add a separate pipeline</strong>, for example a lint check that only runs when someone asks. Add a file such as <code>lint.yaml</code> (a PipelineRun like the one above) and register it in <code>triggers.yaml</code>:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">  presubmits:
+  - name: lint
+    context: &quot;lint&quot;
+    always_run: false                         # don&#x27;t run on every push
+    optional: true                            # don&#x27;t block the merge
+    trigger: (?m)^/test( all| lint),?(\s+|$)
+    rerun_command: /test lint
+    source: &quot;lint.yaml&quot;</code></pre></div>
+<p>Comment <code>/test lint</code> on a PR to run it. Set <code>always_run: true</code> and <code>optional: false</code> to make it a required check.</p>
+<p><strong>5. Pin the catalog version.</strong> <code>@versionStream</code> follows the version your cluster uses. To freeze a pipeline, replace it with a tag or commit of <code>jx3-pipeline-catalog</code>. You stop getting fixes until you change it, so treat that as a deliberate choice.</p>
+<p><strong>6. Give up inheritance entirely.</strong> Copy the whole effective pipeline into the file and delete the <code>uses:</code> line. You then own every step. Do this only when the catalog can't be bent to fit.</p>
+<div class="scroll"><table><thead><tr><th>Want</th><th>Recipe</th></tr></thead><tbody><tr><td data-l="Want">An extra check after the build</td><td data-l="Recipe">1. Add a step</td></tr><tr><td data-l="Want">A different build or test command</td><td data-l="Recipe">2. Override the step</td></tr><tr><td data-l="Want">More memory, a proxy, a flag on every step</td><td data-l="Recipe">3. <code>stepTemplate</code></td></tr><tr><td data-l="Want">An on-demand or optional job</td><td data-l="Recipe">4. New pipeline + trigger</td></tr><tr><td data-l="Want">Nothing changing under you</td><td data-l="Recipe">5. Pin the version</td></tr><tr><td data-l="Want">Full control</td><td data-l="Recipe">6. Copy and own it</td></tr></tbody></table></div>
 <h3 id="what-happens-on-a-pull-request">What happens on a pull request</h3>
 <ol><li>The developer (or an AI agent) pushes a branch and opens a PR.</li><li>Lighthouse starts <code>pullrequest.yaml</code>: build, unit tests, build the image, push it to the registry.</li><li>A <strong>Preview environment</strong> is created from <code>preview/helmfile.yaml</code>. A bot comment on the PR gives the preview URL.</li><li>Reviewers open the URL and comment <code>/lgtm</code>. An approver from the <code>OWNERS</code> file comments <code>/approve</code>.</li><li>Lighthouse merges the PR once checks pass and the labels are present. This is the "keeper" function.</li></ol>
 <h3 id="preview-environments-in-depth">Preview environments in depth</h3>
