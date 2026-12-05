@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jenkins X Walkthrough</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&family=Overpass+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a reference document for a team, calm and exact
+   IDEA a survey map of the delivery route, from branch to production
+   PICTURE the route drawn as a magenta line through stations, with the production gate
+   COLOUR land #fbfbf2 ground, ink #13242e, sea #bfe3ee bands, contour brown, route magenta
+   TYPE Overpass 800 for headings, Overpass for text, Overpass Mono for code
+   LAYOUT title and summary across the top, route full width beneath; sticky section row; one reading column with wide tables */
+:root{color-scheme:light dark;--bg:light-dark(#fbfbf2,#0d1c24);--ink:light-dark(#13242e,#e4edf0);--mut:light-dark(#4a5c66,#9fb3bc);--sea:light-dark(#bfe3ee,#143443);--sea2:light-dark(#dff0f5,#112a36);--rule:light-dark(#d9d8c8,#24404d);--brown:light-dark(#a8551b,#e09a62);--mag:light-dark(#d6127e,#ff4fa8);--code:light-dark(#13242e,#08141a);--codeink:#e6f0f3;--chip:light-dark(#eeeedd,#173442)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 Overpass,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+header.band{background:var(--sea);padding-bottom:20px}
+h1{font-weight:800;font-size:clamp(32px,5vw,50px);line-height:1.05;letter-spacing:-.02em;margin:0 0 14px;text-wrap:balance;max-width:16ch}
+.lede{font-size:18px;max-width:62ch;margin:0 0 6px}
+.note{color:var(--mut);font-size:14px;margin:8px 0 0;max-width:80ch}
+.fig{position:relative;min-height:300px;margin-top:18px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.fig svg text{font-family:Overpass,system-ui,sans-serif;paint-order:stroke;stroke:var(--sea);stroke-width:4px;stroke-linejoin:round}
+nav.scroll{display:flex;gap:6px;overflow-x:auto;padding:10px max(5vw,16px);background:var(--bg);border-bottom:1px solid var(--rule);scrollbar-width:thin}
+nav.scroll a{flex:none;color:var(--ink);text-decoration:none;font-size:14px;font-weight:600;padding:9px 12px;border-radius:6px;white-space:nowrap}
+nav.scroll a:hover,nav.scroll a:focus-visible{background:var(--chip);outline:none}
+nav.scroll a.on{background:var(--ink);color:var(--bg)}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
+main{max-width:1240px;margin:0 auto}
+article{max-width:860px}
+article h2{font-weight:800;font-size:32px;line-height:1.1;letter-spacing:-.02em;margin:56px 0 14px;padding-top:18px;border-top:3px solid var(--ink)}
+article h3{font-weight:800;font-size:21px;line-height:1.2;margin:34px 0 8px;color:var(--brown)}
+article h4{font-weight:600;font-size:17px;margin:24px 0 6px}
+article p,article li{max-width:70ch}
+article a{color:var(--mag);text-underline-offset:3px}
+article hr{display:none}
+article ul,article ol{padding-left:1.4em}
+article li{margin:4px 0}
+ul.tasks{list-style:none;padding-left:0}
+ul.tasks li{position:relative;padding-left:30px}
+ul.tasks li::before{content:"";position:absolute;left:2px;top:4px;width:16px;height:16px;border:2px solid var(--brown);border-radius:3px}
+blockquote{margin:16px 0;padding:10px 16px;background:var(--sea2);border-left:4px solid var(--brown);border-radius:0 6px 6px 0}
+blockquote p{margin:0}
+code{font-family:"Overpass Mono",ui-monospace,monospace;font-size:.88em;background:var(--chip);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+.code{position:relative;margin:14px 0 18px}
+pre{overflow-x:auto;background:var(--code);color:var(--codeink);padding:16px 18px;border-radius:8px;margin:0;line-height:1.5}
+pre code{background:none;padding:0;font-size:13.5px;overflow-wrap:normal;color:inherit}
+.copy{position:absolute;top:8px;right:8px;font:600 13px Overpass,sans-serif;color:var(--codeink);background:#ffffff1f;border:1px solid #ffffff33;border-radius:6px;min-height:32px;padding:4px 12px;cursor:pointer}
+.copy:hover{background:#ffffff33}
+.copy:focus-visible{outline:2px solid var(--mag);outline-offset:2px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;margin:12px 0 20px;font-size:15px}
+th{text-align:left;font-weight:800;border-bottom:2px solid var(--ink);padding:8px 10px;vertical-align:bottom}
+td{border-bottom:1px solid var(--rule);padding:8px 10px;vertical-align:top}
+footer.band{background:var(--sea);margin-top:56px;font-size:14px;color:var(--ink)}
+@media(max-width:600px){
+body{font-size:16px}
+article h2{font-size:26px}
+table{font-size:13px}
+th,td{padding:6px 4px}
+.stack thead{display:none}
+.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}
+.stack td{display:block;border:0;padding:3px 0}
+.stack td::before{content:attr(data-l);display:block;font-weight:800;font-size:12.5px;color:var(--mut)}
+.stack td:empty{display:none}
+.fig{min-height:560px}
+}
+@media(prefers-reduced-motion:reduce){.tok{display:none}}
+</style>
+</head>
+<body>
+<header class="band">
+<div class="wrap">
+<h1>Jenkins X v3: a beginner walkthrough</h1>
+<p class="lede">Every change takes the same route: a pull request gets its own preview, a merge cuts a release, staging updates automatically, and production waits for a human <code>/approve</code>. This guide shows how to get a project onto that route and how to run it, with or without AI coding agents.</p>
+<p class="note">Written for a local kind cluster running Jenkins X v3. The <code>jenkins-x.io/v3/…</code> docs currently redirect to <code>jayex.io/v3/…</code> with the same paths; command flags were checked against those reference pages in December 2026.</p>
+<div class="fig" id="route" role="img" aria-label="Delivery route: branch and pull request, PR pipeline, preview environment, review with /lgtm and /approve, merge, release, staging updated automatically, then a manual approval gate before production."><svg id="routeSvg"></svg></div>
+</div>
+</header>
+<nav class="scroll" id="toc" aria-label="Sections">
+<a href="#1-how-jenkins-x-works">How it works</a>
+<a href="#2-create-a-new-project-quickstart">New project</a>
+<a href="#3-import-an-existing-project">Import</a>
+<a href="#4-the-cicd-workflow-step-by-step">CI/CD workflow</a>
+<a href="#preview-environments-in-depth">Previews</a>
+<a href="#5-staging-and-production-environments">Staging &amp; production</a>
+<a href="#6-conventions">Conventions</a>
+<a href="#7-does-jenkins-x-make-developers-faster">Productivity</a>
+<a href="#8-using-jenkins-x-with-ai-coding-agents">AI agents</a>
+<a href="#9-team-standards-for-shipping-fast-and-safely">Team standards</a>
+<a href="#10-cheat-sheet">Cheat sheet</a>
+</nav>
+<main class="band">
+<article>
+<h2 id="1-how-jenkins-x-works">1. How Jenkins X works</h2>
+<p>Jenkins X is <strong>not</strong> the classic Jenkins server. It runs on Kubernetes and connects four tools through Git:</p>
+<div class="scroll"><table><thead><tr><th>Part</th><th>What it does</th></tr></thead><tbody><tr><td data-l="Part"><strong>Lighthouse</strong></td><td data-l="What it does">Receives webhooks from GitHub or GitLab, runs pipelines, and handles ChatOps (<code>/approve</code>, <code>/retest</code> …)</td></tr><tr><td data-l="Part"><strong>Tekton</strong></td><td data-l="What it does">Runs every pipeline step as a container in a pod</td></tr><tr><td data-l="Part"><strong>Git operator + helmfile</strong></td><td data-l="What it does">GitOps: what is in Git is what runs in the cluster</td></tr><tr><td data-l="Part"><strong>jx CLI</strong></td><td data-l="What it does">Creates and imports projects, promotes releases, shows pipelines and logs</td></tr></tbody></table></div>
+<p>Everything is driven by Git. You change the cluster by merging a pull request, never by running <code>kubectl apply</code> yourself.</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="">                   ┌────────── your app repo ──────────┐
+ developer/agent ─▶ │ branch ─▶ PR ─▶ merge to main     │
+                   └──────┬───────────────┬─────────────┘
+                          │ PR pipeline   │ release pipeline
+                          ▼               ▼
+                   Preview env      tag v1.4.0 + image + chart
+                   (per PR)               │ jx promote --all
+                                          ▼
+                   ┌──────── cluster GitOps repo ────────┐
+                   │ PR &quot;promote myapp to 1.4.0&quot;         │
+                   │  staging:    Auto   → auto-merged   │
+                   │  production: Manual → you /approve  │
+                   └──────────────┬──────────────────────┘
+                                  ▼ git operator applies it
+                         jx-staging / jx-production</code></pre></div>
+<p>There are three kinds of environment:</p>
+<ul><li><strong>dev</strong>: the <code>jx</code> namespace, where Jenkins X itself runs. It is managed by the cluster repo (<code>$CLUSTER_REPO</code> in your <code>.env</code>).</li><li><strong>Preview</strong>: a temporary namespace for each pull request. It is deleted after the PR is merged or closed.</li><li><strong>staging / production</strong>: long-lived namespaces (<code>jx-staging</code>, <code>jx-production</code>) that receive releases through promotion PRs.</li></ul>
+<hr>
+<h2 id="2-create-a-new-project-quickstart">2. Create a new project (quickstart)</h2>
+<p>Do this after <code>make up</code> and <code>make logs</code> show the boot job has finished. If you are on kind, also do the webhook step in the README; without it, GitHub cannot trigger pipelines.</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="bash">kubectl config use-context kind-jx
+jx project quickstart</code></pre></div>
+<p><code>jx project quickstart</code> asks you to:</p>
+<ol><li>pick a quickstart (Go, Node, Spring Boot, Python and others, from the <code>jenkins-x-quickstarts</code> GitHub org)</li><li>name the app</li><li>choose the GitHub owner</li></ol>
+<p>It then:</p>
+<ul><li>creates the repo on GitHub and pushes the code</li><li>adds a <code>Dockerfile</code>, a Helm chart in <code>charts/&lt;app&gt;/</code>, and pipelines in <code>.lighthouse/jenkins-x/</code></li><li>opens a PR against the cluster repo to register the app; it waits for that PR by default</li><li>registers the webhook, so the first release pipeline runs</li></ul>
+<p>Watch it run:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="bash">jx pipeline activities            # recent pipeline runs and their steps
+jx pipeline log                   # pick a run and stream its logs
+jx pipeline grid                  # live view in the terminal</code></pre></div>
+<p>On kind, the dashboard is at <code>http://dashboard-jx.127.0.0.1.nip.io:9080</code>.</p>
+<hr>
+<h2 id="3-import-an-existing-project">3. Import an existing project</h2>
+<p>Run this from inside your repo:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="bash">cd ~/code/my-service
+jx project import                         # detects the language and picks a &quot;pack&quot;</code></pre></div>
+<p>Or import by URL, or import many repos at once:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="bash">jx project import --url https://github.com/&lt;owner&gt;/my-service.git
+jx project import --github --org &lt;owner&gt; --all --filter api-   # every repo whose name matches &quot;api-&quot;</code></pre></div>
+<p>Useful flags:</p>
+<div class="scroll"><table><thead><tr><th>Flag</th><th>When to use it</th></tr></thead><tbody><tr><td data-l="Flag"><code>--pack &lt;name&gt;</code></td><td data-l="When to use it">Choose the build pack (e.g. <code>go</code>, <code>javascript</code>, <code>maven</code>) when auto-detection picks the wrong one</td></tr><tr><td data-l="Flag"><code>--no-pack</code></td><td data-l="When to use it">You already have your own <code>Dockerfile</code> and Helm chart and don't want the defaults added</td></tr><tr><td data-l="Flag"><code>--dry-run</code></td><td data-l="When to use it">See what would change before anything is committed</td></tr><tr><td data-l="Flag"><code>--no-start</code></td><td data-l="When to use it">Import without starting the first pipeline</td></tr><tr><td data-l="Flag"><code>--batch-mode</code> / <code>-b</code></td><td data-l="When to use it">Don't ask questions (CI or scripts)</td></tr></tbody></table></div>
+<p><strong>Before importing an existing app, check:</strong></p>
+<ul class="tasks"><li>The app listens on a port that matches the chart's <code>service.internalPort</code> and has a health endpoint. Add <code>/health</code> or <code>/healthz</code> if it doesn't.</li><li>If you keep your own <code>Dockerfile</code>, it builds with no local state.</li><li>Tests run headless with one command (<code>make test</code>, <code>npm test</code>, <code>go test ./...</code>).</li><li>Secrets are not in the repo. Jenkins X uses External Secrets; put secret references in the chart's values.</li><li>Commit the files the import adds to a branch and <strong>review them like any other code</strong>. They belong to you from now on.</li></ul>
+<hr>
+<h2 id="4-the-cicd-workflow-step-by-step">4. The CI/CD workflow, step by step</h2>
+<p>Pipelines live in the app repo:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="">.lighthouse/jenkins-x/
+  triggers.yaml      # which pipeline runs on which event
+  pullrequest.yaml   # runs on every PR
+  release.yaml       # runs on every merge to main</code></pre></div>
+<p><code>triggers.yaml</code> maps events to pipelines:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">apiVersion: config.lighthouse.jenkins.io/v1alpha1
+kind: TriggerConfig
+spec:
+  presubmits:            # run on pull requests
+  - name: pr
+    context: &quot;pr&quot;
+    always_run: true
+    optional: false
+    source: &quot;pullrequest.yaml&quot;
+  postsubmits:           # run after merge
+  - name: release
+    context: &quot;release&quot;
+    source: &quot;release.yaml&quot;
+    branches:
+    - ^main$
+    - ^master$</code></pre></div>
+<p>The generated <code>pullrequest.yaml</code> and <code>release.yaml</code> <strong>reuse</strong> shared pipelines from <code>jenkins-x/jx3-pipeline-catalog</code> with <code>uses:</code> lines, for example <code>image: uses:jenkins-x/jx3-pipeline-catalog/tasks/go/pullrequest.yaml@versionStream</code>. That way you get catalog updates without copying hundreds of lines into every repo. To change a single step:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="bash">jx pipeline effective     # print the fully resolved pipeline
+jx pipeline override      # copy one step into your file so you can edit it
+jx pipeline lint          # check the files before you push</code></pre></div>
+<h3 id="what-happens-on-a-pull-request">What happens on a pull request</h3>
+<ol><li>The developer (or an AI agent) pushes a branch and opens a PR.</li><li>Lighthouse starts <code>pullrequest.yaml</code>: build, unit tests, build the image, push it to the registry.</li><li>A <strong>Preview environment</strong> is created from <code>preview/helmfile.yaml</code>. A bot comment on the PR gives the preview URL.</li><li>Reviewers open the URL and comment <code>/lgtm</code>. An approver from the <code>OWNERS</code> file comments <code>/approve</code>.</li><li>Lighthouse merges the PR once checks pass and the labels are present. This is the "keeper" function.</li></ol>
+<h3 id="preview-environments-in-depth">Preview environments in depth</h3>
+<p>A preview is <strong>your app, built from the PR branch, running in its own namespace with its own URL</strong>. Every new push to the PR updates it. It is deleted after the PR is merged or closed.</p>
+<p><strong>How it gets created.</strong> The last step of <code>pullrequest.yaml</code> runs <code>jx preview create</code>. That creates a <code>Preview</code> resource, runs <code>helmfile sync</code> on **<code>preview/helmfile.yaml</code>** into a namespace such as <code>jx-&lt;owner&gt;-&lt;repo&gt;-pr-12</code>, and posts the URL as a PR comment.</p>
+<h4 id="1-make-the-preview-behave-like-production">1. Make the preview behave like production</h4>
+<p><code>preview/helmfile.yaml</code> is an ordinary helmfile, so you can add whatever your app depends on next to it:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml"># preview/helmfile.yaml (trimmed)
+releases:
+- chart: ../charts/myapp            # your app, built from this PR
+  name: preview
+  values:
+  - jx-values.yaml
+  - values.yaml                     # preview-only overrides (see below)
+- chart: oci://registry-1.docker.io/bitnamicharts/postgresql
+  name: db                          # throwaway database for this PR only
+  values:
+  - db-values.yaml                  # e.g. auth.database=myapp, primary.persistence.enabled=false</code></pre></div>
+<p>Keep the preview <em>shape</em> close to production (same chart, same probes, same env vars, real dependencies), but make it <em>small</em>:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml"># preview/values.yaml
+replicaCount: 1
+resources:
+  requests: {cpu: 50m, memory: 128Mi}
+  limits:   {memory: 256Mi}</code></pre></div>
+<h4 id="2-add-system-and-integration-tests-that-run-against-the-preview">2. Add system and integration tests that run against the preview</h4>
+<p>Add steps <strong>after</strong> the step that inherits the catalog pipeline in <code>.lighthouse/jenkins-x/pullrequest.yaml</code>. A failed step fails the PR check, so the PR can't merge:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">          steps:
+          - image: uses:jenkins-x/jx3-pipeline-catalog/tasks/go/pullrequest.yaml@versionStream
+            name: &quot;&quot;
+            resources: {}
+          # --- your additions, run after the preview is deployed ---
+          - name: preview-smoke
+            image: curlimages/curl:8.10.1
+            script: |
+              #!/bin/sh
+              set -e
+              . .jx/variables.sh            # jx preview create writes PREVIEW_URL here
+              curl -fsS --retry 10 --retry-delay 5 &quot;$PREVIEW_URL/healthz&quot;
+          - name: preview-e2e
+            image: mcr.microsoft.com/playwright:v1.49.0-jammy
+            script: |
+              #!/bin/bash
+              set -e
+              . .jx/variables.sh
+              BASE_URL=&quot;$PREVIEW_URL&quot; npx playwright test --reporter=line</code></pre></div>
+<p>Run <code>jx pipeline effective</code> to confirm the step order and the variable name in your version, and <code>jx pipeline lint</code> before you push.</p>
+<h4 id="3-why-previews-make-the-team-faster-and-how-to-keep-them-cheap">3. Why previews make the team faster, and how to keep them cheap</h4>
+<div class="scroll"><table><thead><tr><th>Without previews</th><th>With previews</th></tr></thead><tbody><tr><td data-l="Without previews">Reviewer checks out the branch and runs it locally</td><td data-l="With previews">Reviewer (or PM, designer, QA) clicks a link</td></tr><tr><td data-l="Without previews">Bugs found in shared staging after merge, blocking everyone</td><td data-l="With previews">Bugs found in an isolated environment before merge</td></tr><tr><td data-l="Without previews">A shared "test" environment that people queue for</td><td data-l="With previews">Each PR has its own environment, so many run in parallel</td></tr><tr><td data-l="Without previews">e2e tests run after merge</td><td data-l="With previews">e2e tests run before merge and block it</td></tr><tr><td data-l="Without previews">An AI agent can only run unit tests</td><td data-l="With previews">An agent can test the running app and post the evidence on the PR</td></tr></tbody></table></div>
+<p>How to keep previews efficient:</p>
+<ul><li><strong>Small resources.</strong> One replica and low requests in <code>preview/values.yaml</code>. Twenty open PRs means twenty copies of your app.</li><li><strong>Clean up promptly.</strong> <code>jx preview gc</code> deletes previews of merged or closed PRs. It runs in the release pipeline. Add <code>--gc-drafts</code> to also delete previews for draft PRs. Running it on a schedule as well catches anything left behind.</li><li><strong>Throwaway data.</strong> Use in-cluster databases with no persistent volume, or one shared database with a schema per PR. Never point previews at production data.</li><li><strong>Fast pipelines.</strong> Cache dependencies, keep the image small, and put the slow e2e suite last so cheap checks fail first.</li><li><strong>Keep PRs small.</strong> Smaller PRs mean shorter-lived previews and less cluster load.</li><li><strong>Limit the namespaces.</strong> A <code>ResourceQuota</code> and <code>LimitRange</code> in preview namespaces stop one PR from starving the cluster. This matters on kind.</li></ul>
+<h3 id="what-happens-on-merge-to-main">What happens on merge to main</h3>
+<ol><li><code>release.yaml</code> runs. It works out the next <strong>semantic version</strong> from the git tags and commits, then tags <code>v1.4.0</code>.</li><li>It builds and pushes the image and chart, and writes the changelog to a GitHub Release.</li><li><code>jx promote --all</code> opens promotion PRs for each environment (next section).</li><li><code>jx preview gc</code> deletes the previews of closed or merged PRs.</li></ol>
+<hr>
+<h2 id="5-staging-and-production-environments">5. Staging and production environments</h2>
+<p>Environments are set in **<code>jx-requirements.yml</code> in the cluster repo**:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">apiVersion: core.jenkins-x.io/v4beta1
+kind: Requirements
+spec:
+  environments:
+  - key: dev
+  - key: staging
+    promotionStrategy: Auto      # promotion PR auto-merges once its checks pass
+  - key: production
+    promotionStrategy: Manual    # opens a draft PR that waits for a human</code></pre></div>
+<div class="scroll"><table><thead><tr><th>Strategy</th><th>Behaviour</th></tr></thead><tbody><tr><td data-l="Strategy"><code>Auto</code></td><td data-l="Behaviour">Every release goes to staging with no one involved</td></tr><tr><td data-l="Strategy"><code>Manual</code></td><td data-l="Behaviour">A draft PR is opened. Someone must comment <code>/approve</code> and then <code>/hold cancel</code></td></tr><tr><td data-l="Strategy"><code>Never</code></td><td data-l="Behaviour">Nothing is promoted automatically</td></tr></tbody></table></div>
+<p>By default, staging and production are <strong>namespaces in the same cluster</strong> (<code>jx-staging</code> and <code>jx-production</code>), and their app versions live in the cluster repo under <code>helmfiles/&lt;namespace&gt;/helmfile.yaml</code>. A promotion is a PR that changes a version number there.</p>
+<p><strong>Production on a separate cluster.</strong> This is the normal setup for real workloads. The environment points at its own GitOps repo:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">  - key: production
+    owner: my-org
+    repository: jx3-prod-cluster
+    remoteCluster: true
+    promotionStrategy: Manual</code></pre></div>
+<p>Install the git operator in the production cluster pointing at <code>jx3-prod-cluster</code>. Promotion PRs then go to that repo.</p>
+<h3 id="promoting-by-hand">Promoting by hand</h3>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="bash">jx promote --app myapp --version 1.4.0 --env production
+jx promote --version 1.4.0 --env staging --no-wait     # don&#x27;t wait for the PR to merge
+jx updatebot sync --source-env staging --target-env production   # copy every staging version to production</code></pre></div>
+<p><strong>Rolling back</strong> means promoting the previous version, or reverting the promotion PR. Git history is your deployment log.</p>
+<h3 id="promotion-to-production-step-by-step">Promotion to production, step by step</h3>
+<ol><li>A merge to <code>main</code> creates a release, e.g. <code>v1.4.0</code>.</li><li>The release pipeline runs **<code>jx promote --all</code><strong>, which opens one PR </strong>for each environment** in <code>jx-requirements.yml</code>.</li><li><strong>Staging PR:</strong> <code>Auto</code>, so it merges once its checks pass, and the git operator deploys it to <code>jx-staging</code>.</li><li><strong>Production PR:</strong> <code>Manual</code>, so it is opened as a draft. Before approving, check staging: dashboards, error rate, smoke tests.</li><li>An approver from <code>OWNERS</code> comments <code>/approve</code> and then <code>/hold cancel</code>. The PR merges and the git operator deploys it to <code>jx-production</code>.</li><li>If something breaks, revert that PR or promote the previous version.</li></ol>
+<p>Each release opens its <strong>own</strong> production PR, so if you skip <code>v1.4.0</code> and approve <code>v1.4.1</code>, close the old PR. To keep one PR per app that is updated with each new version, set <code>reusePullRequest: true</code> in the app's promotion settings (see the Jenkins X environment config docs for the exact file).</p>
+<h3 id="changing-where-an-app-is-promoted">Changing where an app is promoted</h3>
+<ul><li><strong>Turn promotion off for an environment:</strong> remove it from <code>jx-requirements.yml</code>, or set <code>promotionStrategy: Never</code>.</li><li><strong>Change it for one app:</strong> override the promote step in <code>release.yaml</code> (<code>jx pipeline override</code>) and replace <code>--all</code> with explicit targets:<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="bash">jx promote --version &quot;$VERSION&quot; --env staging --batch-mode     # this app goes to staging only</code></pre></div></li></ul>
+<ul><li><strong>Per-repo settings:</strong> use <code>.jx/settings.yaml</code> (<code>kind: Settings</code>) with <code>promoteEnvironments</code> or <code>ignoreDevEnvironments</code>, e.g. to promote to environments on another cluster.</li></ul>
+<h3 id="drift-between-staging-and-production">Drift between staging and production</h3>
+<p>With <code>Manual</code> production, staging gets every release but production only gets the ones someone approved. Over time the two <strong>drift apart</strong>. Some apps in staging may not exist in production at all, or may be several versions behind. Then production is no longer what you tested.</p>
+<p>Fix it with <strong>one sync PR</strong> instead of chasing a PR per app:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="bash">jx updatebot sync --source-env staging --target-env production</code></pre></div>
+<p>This opens a single PR to production that adds missing apps and brings versions in line with staging. Review it like a release: it is the state you have already tested.</p>
+<p><strong>Team habit:</strong> merge or close production promotion PRs every day, and run the sync before each planned production release. Approving that one sync PR is your release.</p>
+<hr>
+<h2 id="6-conventions">6. Conventions</h2>
+<p>These are the rules Jenkins X expects, written for a team to adopt:</p>
+<div class="scroll"><table><thead><tr><th>Area</th><th>Convention</th></tr></thead><tbody><tr><td data-l="Area">Branching</td><td data-l="Convention">Trunk-based: short-lived branches and PRs into <code>main</code>. No long-lived <code>develop</code> branch</td></tr><tr><td data-l="Area">Commits</td><td data-l="Convention"><a href="https://www.conventionalcommits.org/">Conventional Commits</a> (<code>feat:</code>, <code>fix:</code>, <code>chore:</code>, <code>feat!:</code>). The release step uses them to bump the semver and write the changelog</td></tr><tr><td data-l="Area">Versions</td><td data-l="Convention">One immutable version per merge (<code>v1.4.0</code>), shared by the image tag, chart version and git tag</td></tr><tr><td data-l="Area">Config</td><td data-l="Convention">Everything in Git. Change environments only through PRs to GitOps repos</td></tr><tr><td data-l="Area">Review</td><td data-l="Convention">An <code>OWNERS</code> file in each repo lists <code>approvers</code> and <code>reviewers</code>. <code>/lgtm</code> plus <code>/approve</code> lets Lighthouse merge</td></tr><tr><td data-l="Area">Environments</td><td data-l="Convention">Previews are disposable. Staging is <code>Auto</code>. Production is <code>Manual</code> and needs a human approval</td></tr><tr><td data-l="Area">Pipelines</td><td data-l="Convention">Reuse the catalog with <code>uses:</code> and override only the steps you must</td></tr><tr><td data-l="Area">Secrets</td><td data-l="Convention">External Secrets backed by a vault or the cloud's secret manager. Never in Git</td></tr></tbody></table></div>
+<p>Example <code>OWNERS</code>:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">approvers:
+  - alice
+  - bob
+reviewers:
+  - alice
+  - bob
+  - carol</code></pre></div>
+<p>ChatOps commands you will use every day:</p>
+<div class="scroll"><table><thead><tr><th>Command</th><th>Effect</th></tr></thead><tbody><tr><td data-l="Command"><code>/lgtm</code></td><td data-l="Effect">Reviewer approval (adds the <code>lgtm</code> label)</td></tr><tr><td data-l="Command"><code>/approve</code></td><td data-l="Effect">Approver sign-off. Must be in <code>OWNERS</code></td></tr><tr><td data-l="Command"><code>/hold</code>, <code>/hold cancel</code></td><td data-l="Effect">Block or unblock the merge</td></tr><tr><td data-l="Command"><code>/retest</code>, <code>/test this</code>, <code>/test &lt;context&gt;</code></td><td data-l="Effect">Rerun pipelines</td></tr><tr><td data-l="Command"><code>/override &lt;context&gt;</code></td><td data-l="Effect">Treat a failing check as passed (use sparingly)</td></tr><tr><td data-l="Command"><code>/assign @user</code>, <code>/cc @user</code></td><td data-l="Effect">Route the review</td></tr><tr><td data-l="Command"><code>/ok-to-test</code></td><td data-l="Effect">Allow pipelines on a PR from an outside contributor</td></tr></tbody></table></div>
+<hr>
+<h2 id="7-does-jenkins-x-make-developers-faster">7. Does Jenkins X make developers faster?</h2>
+<p>Partly. Here is where it helps and where it doesn't.</p>
+<p><strong>Where it helps</strong></p>
+<ul><li><strong>Time to first deploy is short.</strong> A new service goes from <code>jx project quickstart</code> to a running app in staging with no hand-written pipeline, Dockerfile or chart. That removes platform tickets.</li><li><strong>Preview per PR.</strong> Reviewers click a link instead of checking out code. This is the biggest gain in practice, and it also matters for AI agents (§8).</li><li><strong>Every merge is a release.</strong> Semantic versioning, changelogs and promotion are automatic, so lead time goes down and the size of each deploy stays small.</li><li><strong>GitOps audit trail.</strong> Who deployed what and when is in Git history. Rollback is a revert.</li><li><strong>Same path for every service.</strong> One workflow across repos lowers the mental load and makes onboarding faster.</li></ul>
+<p><strong>Where it costs</strong></p>
+<ul><li><strong>It needs Kubernetes</strong>, and someone has to run Jenkins X: upgrades, Tekton, Lighthouse, webhooks. Expect real platform work.</li><li><strong>Debugging is harder.</strong> A failed step is a pod in Tekton. Learn <code>jx pipeline log</code> and <code>kubectl -n jx get pods</code>.</li><li><strong>The community is smaller</strong> than GitHub Actions + Argo CD or Flux. Check how active the project is before you commit a team to it.</li><li><strong>It is opinionated.</strong> It helps teams that accept trunk-based development, semver and GitOps. It fights teams that don't.</li></ul>
+<p><strong>Rule of thumb:</strong> it is worth it with several services on Kubernetes and a team that will follow the conventions. For one or two services, GitHub Actions plus Argo CD is usually less work.</p>
+<p><strong>Measure it</strong>, don't assume it. Track the four DORA metrics before and after you adopt it:</p>
+<div class="scroll"><table><thead><tr><th>Metric</th><th>Where Jenkins X provides the data</th></tr></thead><tbody><tr><td data-l="Metric">Deployment frequency</td><td data-l="Where Jenkins X provides the data">Merged promotion PRs per environment</td></tr><tr><td data-l="Metric">Lead time for changes</td><td data-l="Where Jenkins X provides the data">PR opened → production promotion merged</td></tr><tr><td data-l="Metric">Change failure rate</td><td data-l="Where Jenkins X provides the data">Reverted or rolled-back promotions ÷ total promotions</td></tr><tr><td data-l="Metric">Time to restore</td><td data-l="Where Jenkins X provides the data">Incident start → fix promoted</td></tr></tbody></table></div>
+<hr>
+<h2 id="8-using-jenkins-x-with-ai-coding-agents">8. Using Jenkins X with AI coding agents</h2>
+<p>Jenkins X suits agents because <strong>everything is a PR, and every PR gets an automatic, objective check</strong>: pipeline results plus a live preview. An agent can run the whole loop without cluster credentials. The humans keep the decisions that matter.</p>
+<h3 id="the-loop">The loop</h3>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang=""> ┌──────────────────────────────────────────────────────────────────┐
+ │ 1. Issue / spec (human)  →  acceptance criteria + tests to pass  │
+ │ 2. Agent: branch, write a test first, implement, `jx pipeline    │
+ │    lint`, conventional commit, open PR                           │
+ │ 3. Lighthouse: PR pipeline → image → Preview env                 │
+ │ 4. Agent reads results:  checks red? → `jx pipeline log` → fix → │
+ │    push (back to 3)  |  green? → smoke-test the preview URL      │
+ │ 5. Human: review diff + preview  →  /lgtm  /approve              │
+ │ 6. Merge → release v1.x.y → staging (Auto)                       │
+ │ 7. Human: /approve production promotion PR (Manual)              │
+ └──────────────────────────────────────────────────────────────────┘
+          steps 2–4 repeat with no human involved; 5 and 7 are human gates</code></pre></div>
+<h3 id="setting-it-up">Setting it up</h3>
+<ol><li><strong>Agent instructions in the repo.</strong> Add a <code>CLAUDE.md</code> or <code>AGENTS.md</code> that says how to build, test and lint, the Conventional Commits rule, "never edit <code>.lighthouse/</code> or <code>charts/</code> without saying so in the PR", and how to read pipeline output.</li><li><strong>Least privilege.</strong> The agent's GitHub identity can push branches and open PRs. **It must not be in <code>OWNERS</code> approvers** and must have no access to the cluster repo or production. Then <code>/approve</code> and the production promotion always need a human.</li><li><strong>Use the preview as the agent's test environment.</strong> Have the agent run a smoke test against the preview URL from the PR comment and post the result on the PR. Add an e2e step to <code>pullrequest.yaml</code> that tests the preview, so it is enforced and not optional.</li><li><strong>Feed back the pipeline failures.</strong> The agent fetches failure logs (<code>jx pipeline log</code>, or the check details on GitHub) and fixes them in a loop. <strong>Cap the loop</strong>, for example 3 attempts, then the agent comments with a summary and asks for help.</li><li><strong>Small PRs.</strong> One task per PR. Small diffs give fast pipelines, quick reviews and easy reverts.</li><li><strong>Run agents in parallel.</strong> Each agent works in its own branch or worktree and gets its own preview, so several features can be built and reviewed at once without blocking each other.</li><li><strong>Label what agents wrote.</strong> Use a commit trailer or a PR label (e.g. <code>ai-authored</code>) so you can compare change failure rates for human and agent PRs.</li></ol>
+<h3 id="checks-that-let-you-trust-agent-output">Checks that let you trust agent output</h3>
+<p>Add these to <code>pullrequest.yaml</code> as required checks:</p>
+<ul><li>unit and integration tests, plus a coverage floor for changed lines</li><li>lint and format</li><li>dependency and image vulnerability scan (e.g. Trivy or Grype)</li><li>secret scanning</li><li>e2e smoke test against the preview</li><li>a policy check that fails if a PR from an agent touches <code>OWNERS</code>, <code>.lighthouse/</code>, or files in the GitOps repo</li></ul>
+<p>If a check isn't required, agents and humans will both skip it under pressure.</p>
+<hr>
+<h2 id="9-team-standards-for-shipping-fast-and-safely">9. Team standards for shipping fast and safely</h2>
+<p>A <strong>definition of done</strong> for any feature, written by a human or an agent:</p>
+<ul class="tasks"><li>There is an issue with acceptance criteria</li><li>Tests are written first, or at least in the same PR</li><li>Conventional commit message</li><li>PR is under about 400 changed lines and does one thing</li><li>All required checks are green, including the preview e2e test</li><li>A reviewer looked at the preview, not only the diff</li><li>New behaviour is behind a <strong>feature flag</strong> if it is risky. Merge dark and turn it on later</li><li>Logs, metrics and an alert exist for the new code path</li><li>Rollback is known: revert the promotion PR, or turn off the flag</li></ul>
+<p><strong>Feature flags plus continuous promotion</strong> let unfinished work merge to <code>main</code> and reach staging every day without waiting for a release train. That is how trunk-based teams ship quickly.</p>
+<p><strong>Release policy:</strong></p>
+<div class="scroll"><table class="stack"><thead><tr><th>Environment</th><th>Who</th><th>When</th></tr></thead><tbody><tr><td data-l="Environment">Preview</td><td data-l="Who">automatic</td><td data-l="When">every push to a PR</td></tr><tr><td data-l="Environment">Staging</td><td data-l="Who">automatic (<code>Auto</code>)</td><td data-l="When">every merge</td></tr><tr><td data-l="Environment">Production</td><td data-l="Who">human <code>/approve</code> (<code>Manual</code>)</td><td data-l="When">after staging checks pass. Daily, or more often as confidence grows</td></tr></tbody></table></div>
+<p>Once your change failure rate stays low, consider moving production to <code>Auto</code> for low-risk services and adding a canary or progressive rollout.</p>
+<hr>
+<h2 id="10-cheat-sheet">10. Cheat sheet</h2>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="bash"># projects
+jx project quickstart
+jx project import [--pack go] [--dry-run]
+jx project import --github --org &lt;owner&gt; --all --filter &lt;prefix&gt;
+
+# pipelines
+jx pipeline activities | jx pipeline log | jx pipeline grid
+jx pipeline effective | jx pipeline override | jx pipeline lint
+
+# environments
+jx promote --app &lt;app&gt; --version &lt;x.y.z&gt; --env production
+jx updatebot sync --source-env staging --target-env production
+jx preview gc
+
+# cluster (this repo)
+make up | make logs | make status | make hook | make down</code></pre></div>
+<p>On a PR: <code>/lgtm</code> · <code>/approve</code> · <code>/retest</code> · <code>/hold</code> · <code>/hold cancel</code> · <code>/ok-to-test</code></p>
+</article>
+</main>
+<footer class="band"><div class="wrap">Jenkins X v3 beginner walkthrough · Commands checked against the Jenkins X v3 reference docs, December 2026. Things worth confirming on your own cluster: the <code>PREVIEW_URL</code> variable name (<code>jx pipeline effective</code>) and where your staging and production versions live in the cluster repo.</div></footer>
+<script>
+{
+const stations=[
+{t:"Branch + PR",s:"dev or agent",z:0},
+{t:"PR pipeline",s:"build · test · image",z:0},
+{t:"Preview",s:"own URL per PR",z:0},
+{t:"Review",s:"/lgtm  /approve",z:0},
+{t:"Merge",s:"to main",z:1},
+{t:"Release",s:"v1.4.0 + changelog",z:1},
+{t:"Staging",s:"Auto",z:2},
+{t:"Production",s:"Manual gate",z:2,gate:1}];
+const zones=["Pull request","Release","Environments"];
+const s=document.getElementById("routeSvg");
+const esc=v=>String(v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const draw=()=>{
+const W=s.clientWidth,H=s.clientHeight;if(!W||!H)return;
+const v=W<620;let o="";
+const pts=[];
+if(!v){
+const m=60,step=(W-2*m)/(stations.length-1),y=H*0.5;
+stations.forEach((st,i)=>pts.push([m+i*step,y+(i%2?0:0)]));
+// zone fields
+const zb=[[0,3],[4,5],[6,7]];
+zb.forEach((b,k)=>{const x0=k?(pts[b[0]][0]+pts[b[0]-1][0])/2:8,x1=k<2?(pts[b[1]][0]+pts[b[1]+1][0])/2:W-8;
+o+=`<rect x="${x0+3}" y="12" width="${x1-x0-6}" height="${H-24}" rx="10" fill="var(--bg)" opacity="${.35+k*.15}"/>`;
+o+=`<text x="${x0+16}" y="34" font-size="14" font-weight="800" fill="var(--brown)">${esc(zones[k])}</text>`;});
+}else{
+const m=48,step=(H-2*m)/(stations.length-1),x=46;
+stations.forEach((st,i)=>pts.push([x,m+i*step]));
+const zb=[[0,3],[4,5],[6,7]];
+zb.forEach((b,k)=>{const y0=k?(pts[b[0]][1]+pts[b[0]-1][1])/2:8,y1=k<2?(pts[b[1]][1]+pts[b[1]+1][1])/2:H-8;
+o+=`<rect x="6" y="${y0+3}" width="${W-12}" height="${y1-y0-6}" rx="10" fill="var(--bg)" opacity="${.35+k*.15}"/>`;
+o+=`<text x="${W-14}" y="${y0+22}" text-anchor="end" font-size="13" font-weight="800" fill="var(--brown)">${esc(zones[k])}</text>`;});
+}
+// route line
+const d=pts.map((p,i)=>(i?"L":"M")+p[0].toFixed(1)+" "+p[1].toFixed(1)).join(" ");
+o+=`<path d="${d}" fill="none" stroke="var(--ink)" stroke-opacity=".18" stroke-width="16" stroke-linecap="round" transform="translate(2 4)"/>`;
+o+=`<path id="rp" d="${d}" fill="none" stroke="var(--mag)" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>`;
+// feedback loop: preview back to PR pipeline (fix and push)
+if(!v){const a=pts[1],b=pts[2];o+=`<path d="M${b[0]} ${b[1]-14} C ${b[0]} ${b[1]-62}, ${a[0]} ${a[1]-62}, ${a[0]} ${a[1]-16}" fill="none" stroke="var(--brown)" stroke-width="2.5" stroke-dasharray="5 5" marker-end="url(#ah)"/><text x="${(a[0]+b[0])/2}" y="${a[1]-58}" text-anchor="middle" font-size="13" fill="var(--brown)">fix + push</text>`;}
+else{const a=pts[1],b=pts[2];o+=`<path d="M${b[0]-14} ${b[1]} C ${b[0]-40} ${b[1]}, ${a[0]-40} ${a[1]}, ${a[0]-16} ${a[1]}" fill="none" stroke="var(--brown)" stroke-width="2.5" stroke-dasharray="5 5" marker-end="url(#ah)"/>`;}
+// stations
+pts.forEach((p,i)=>{const st=stations[i];
+if(st.gate){const gx=v?p[0]:(pts[i-1][0]+p[0])/2,gy=v?(pts[i-1][1]+p[1])/2:p[1];
+o+=v?`<rect x="${gx-22}" y="${gy-5}" width="44" height="10" rx="3" fill="var(--ink)"/>`:`<rect x="${gx-5}" y="${gy-22}" width="10" height="44" rx="3" fill="var(--ink)"/>`;
+o+=v?`<text x="${gx+30}" y="${gy+5}" font-size="13" font-weight="600" fill="var(--ink)">human /approve</text>`:`<text x="${gx}" y="${gy-32}" text-anchor="middle" font-size="13" font-weight="600" fill="var(--ink)">human /approve</text>`;}
+const big=st.z===2;
+o+=`<circle cx="${p[0]}" cy="${p[1]}" r="${big?15:11}" fill="var(--bg)" stroke="var(--ink)" stroke-width="${big?5:4}"/>`;
+if(!v){const up=i%2===1&&i!==1&&!st.gate;const ty=up?p[1]-34:p[1]+38;
+o+=`<text x="${p[0]}" y="${ty}" text-anchor="middle" font-size="${W<900?13:15}" font-weight="800" fill="var(--ink)">${esc(st.t)}</text>`;
+o+=`<text x="${p[0]}" y="${ty+18}" text-anchor="middle" font-size="13" fill="var(--mut)">${esc(W<900&&st.s.length>14?st.s.split(" ")[0]:st.s)}</text>`;}
+else{o+=`<text x="${p[0]+28}" y="${p[1]-2}" font-size="15" font-weight="800" fill="var(--ink)">${esc(st.t)}</text><text x="${p[0]+28}" y="${p[1]+16}" font-size="13" fill="var(--mut)">${esc(st.s)}</text>`;}
+});
+o+=`<circle class="tok" r="6" fill="var(--bg)" stroke="var(--mag)" stroke-width="3"><animateMotion dur="9s" repeatCount="indefinite"><mpath href="#rp"/></animateMotion></circle>`;
+s.innerHTML=`<defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--brown)"/></marker></defs>`+o;
+};
+const ro=new ResizeObserver(draw);ro.observe(s);
+// copy buttons; hide on diagrams
+document.querySelectorAll(".code").forEach(b=>{const btn=b.querySelector(".copy"),c=b.querySelector("code");
+if(/[┌└│▶]/.test(c.textContent)){btn.remove();return;}
+btn.addEventListener("click",async()=>{try{await navigator.clipboard.writeText(c.textContent);btn.textContent="Copied";}catch(e){btn.textContent="Select and copy";}setTimeout(()=>btn.textContent="Copy",1600);});});
+// highlight current section in nav
+const links=[...document.querySelectorAll("#toc a")];
+const io=new IntersectionObserver(es=>{es.forEach(e=>{if(e.isIntersecting){links.forEach(a=>a.classList.toggle("on",a.getAttribute("href")==="#"+e.target.id));}});},{rootMargin:"-80px 0px -70% 0px"});
+links.forEach(a=>{const t=document.getElementById(a.getAttribute("href").slice(1));if(t)io.observe(t);});
+}
+</script>
+</body>
+</html>
