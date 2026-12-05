@@ -93,12 +93,13 @@ th,td{padding:6px 4px}
 <a href="#pipeline-anatomy-the-tekton-building-blocks">Pipelines (Tekton)</a>
 <a href="#customizing-pipelines">Customizing</a>
 <a href="#preview-environments-in-depth">Previews</a>
-<a href="#5-staging-and-production-environments">Staging &amp; production</a>
-<a href="#6-conventions">Conventions</a>
-<a href="#7-does-jenkins-x-make-developers-faster">Productivity</a>
-<a href="#8-using-jenkins-x-with-ai-coding-agents">AI agents</a>
-<a href="#9-team-standards-for-shipping-fast-and-safely">Team standards</a>
-<a href="#10-cheat-sheet">Cheat sheet</a>
+<a href="#5-pipeline-catalogs-and-build-packs">Catalogs &amp; packs</a>
+<a href="#6-staging-and-production-environments">Staging &amp; production</a>
+<a href="#7-conventions">Conventions</a>
+<a href="#8-does-jenkins-x-make-developers-faster">Productivity</a>
+<a href="#9-using-jenkins-x-with-ai-coding-agents">AI agents</a>
+<a href="#10-team-standards-for-shipping-fast-and-safely">Team standards</a>
+<a href="#11-cheat-sheet">Cheat sheet</a>
 </nav>
 <main class="band">
 <article>
@@ -519,7 +520,126 @@ resources:
 <h3 id="what-happens-on-merge-to-main">What happens on merge to main</h3>
 <ol><li><code>release.yaml</code> runs. It works out the next <strong>semantic version</strong> from the git tags and commits, then tags <code>v1.4.0</code>.</li><li>It builds and pushes the image and chart, and writes the changelog to a GitHub Release.</li><li><code>jx promote --all</code> opens promotion PRs for each environment (next section).</li><li><code>jx preview gc</code> deletes the previews of closed or merged PRs.</li></ol>
 <hr>
-<h2 id="5-staging-and-production-environments">5. Staging and production environments</h2>
+<h2 id="5-pipeline-catalogs-and-build-packs">5. Pipeline catalogs and build packs</h2>
+<p>When you run <code>jx project import</code> or <code>jx project quickstart</code>, a pipeline starts without you writing one. That comes from the <strong>pipeline catalog</strong> and its <strong>build packs</strong>: Jenkins X detects your language and adds a ready-made pipeline, Dockerfile and Helm chart. When your build, tests or deployment don't fit those defaults, you extend the catalog instead of fighting it.</p>
+<p>By the end of this section you can:</p>
+<ul><li>describe what is in the Jenkins X pipeline catalog</li><li>create a custom catalog</li><li>use a custom build pack</li></ul>
+<h3 id="whats-in-the-catalog">What's in the catalog</h3>
+<p>The default catalog is the GitHub repo [<code>jenkins-x/jx3-pipeline-catalog</code>](https://github.com/jenkins-x/jx3-pipeline-catalog). It has three kinds of content:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="">jx3-pipeline-catalog/
+├── packs/      one folder per build pack: go/, javascript/, maven/, python/ …
+│               (what an app repo receives on import)
+├── tasks/      reusable pipeline steps, grouped by language or tool: go/, javascript/, git-clone/ …
+│               (what the app&#x27;s .lighthouse files reference with uses:)
+└── shared Helm chart and preview templates, copied into the packs with kpt</code></pre></div>
+<div class="scroll"><table class="stack"><thead><tr><th>Part</th><th>What it holds</th><th>Where it ends up</th></tr></thead><tbody><tr><td data-l="Part"><strong>Tasks</strong></td><td data-l="What it holds"><code>pullrequest.yaml</code> and <code>release.yaml</code> for each language, plus shared pieces such as <code>git-clone</code> used by many pipelines</td><td data-l="Where it ends up"><strong>Referenced</strong>, not copied. Your <code>.lighthouse/jenkins-x/*.yaml</code> points at them with <code>uses:…tasks/go/release.yaml@versionStream</code>, so catalog fixes reach every repo</td></tr><tr><td data-l="Part"><strong>Helm charts</strong></td><td data-l="What it holds">A default chart (<code>charts/</code>) for staging and production, and a <code>preview/</code> helmfile for preview environments</td><td data-l="Where it ends up"><strong>Copied</strong> into your app repo on import. You own and edit them there</td></tr><tr><td data-l="Part"><strong>Packs</strong></td><td data-l="What it holds">One folder per language or tool, putting the pieces together</td><td data-l="Where it ends up"><strong>Copied</strong> into your app repo on import (see below)</td></tr></tbody></table></div>
+<p>The **<code>preview/</code>** helmfile is what the <code>promote-jx-preview</code> step hands to the <code>jx preview</code> plugin to create a preview for each PR. Edit it in your repo to customize previews, as shown in section 4.</p>
+<h3 id="what-a-build-pack-contains">What a build pack contains</h3>
+<p>A build pack is a folder holding everything needed to build and deploy one kind of app. The Go pack looks like this:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="">packs/go/
+├── .lighthouse/jenkins-x/
+│   ├── pullrequest.yaml   # PR pipeline: steps by name, uses: tasks/go/pullrequest.yaml
+│   ├── release.yaml       # release pipeline: uses: tasks/go/release.yaml
+│   └── triggers.yaml      # which pipeline runs on which event
+├── Dockerfile             # how the app&#x27;s image is built
+├── Makefile               # build and test commands the pipeline calls
+├── charts/                # Helm chart for staging and production
+│   └── …                  #   Chart.yaml, values.yaml, templates/
+└── preview/               # helmfile for preview environments
+    └── helmfile.yaml</code></pre></div>
+<p>The general pattern:</p>
+<div class="scroll"><table class="stack"><thead><tr><th>File</th><th>Purpose</th><th>Needed?</th></tr></thead><tbody><tr><td data-l="File"><code>Dockerfile</code></td><td data-l="Purpose">Build the deployable image</td><td data-l="Needed?">Only if the app is deployed</td></tr><tr><td data-l="File"><code>charts/</code></td><td data-l="Purpose">Kubernetes resources for staging and production</td><td data-l="Needed?">Only if deployed</td></tr><tr><td data-l="File"><code>preview/</code></td><td data-l="Purpose">Resources for preview environments</td><td data-l="Needed?">Only if deployed</td></tr><tr><td data-l="File"><code>.lighthouse/jenkins-x/</code></td><td data-l="Purpose">Pipelines and triggers</td><td data-l="Needed?"><strong>Always</strong></td></tr><tr><td data-l="File">scripts or <code>Makefile</code></td><td data-l="Purpose">Compile, test, deploy commands</td><td data-l="Needed?">Usually</td></tr></tbody></table></div>
+<p><strong>How a pack is chosen.</strong> <code>jx project import</code> scans your files. <code>.go</code> files select <code>go</code>, <code>package.json</code> selects <code>javascript</code>, <code>pom.xml</code> selects <code>maven</code>, and so on. It then copies that pack into your repo. Override the choice with <code>--pack &lt;name&gt;</code>, or skip the copied Dockerfile and chart with <code>--no-pack</code>.</p>
+<h3 id="how-the-pieces-reference-each-other">How the pieces reference each other</h3>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="">your app repo                                  pipeline catalog
+.lighthouse/jenkins-x/release.yaml   ──uses:──▶ tasks/go/release.yaml     (real step definitions)
+   steps: git-clone, jx-variables,              tasks/git-clone/…         (shared by every pack)
+          build-make-build, …</code></pre></div>
+<p>The files in <code>.lighthouse/jenkins-x/</code> are the <strong>starting point</strong> of the pipeline. Their <code>uses:</code> lines point at Task files in the catalog. A <code>uses:</code> line can point at <strong>any</strong> Git repo, so standards can live at three levels:</p>
+<div class="scroll"><table class="stack"><thead><tr><th>Level</th><th>Where</th><th>Example</th></tr></thead><tbody><tr><td data-l="Level">Global</td><td data-l="Where">The community catalog</td><td data-l="Example"><code>uses:jenkins-x/jx3-pipeline-catalog/tasks/go/release.yaml@versionStream</code></td></tr><tr><td data-l="Level">Team or company</td><td data-l="Where">Your fork or your own catalog repo</td><td data-l="Example"><code>uses:my-org/jx3-pipeline-catalog/tasks/go/release.yaml@v1.2.0</code></td></tr><tr><td data-l="Level">One repo</td><td data-l="Where"><code>.lighthouse/jenkins-x/</code> in the app</td><td data-l="Example">Added or overridden steps (section 4)</td></tr></tbody></table></div>
+<h3 id="creating-a-custom-catalog">Creating a custom catalog</h3>
+<p><strong>1. Fork the catalog:</strong></p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="bash">gh repo fork jenkins-x/jx3-pipeline-catalog --org my-org --clone</code></pre></div>
+<p><strong>2. Point your cluster at it.</strong> In the <strong>cluster repo</strong> (<code>$CLUSTER_REPO</code> in this lab), edit <code>extensions/pipeline-catalog.yaml</code>. The default looks like this:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">apiVersion: project.jenkins-x.io/v1alpha1
+kind: PipelineCatalog
+metadata:
+  creationTimestamp: null
+spec:
+  repositories:
+  - id: jx3-pipeline-catalog
+    label: JX3 Pipeline Catalog
+    gitUrl: https://github.com/jenkins-x/jx3-pipeline-catalog
+    gitRef: master          # check the file in your cluster repo for the current value</code></pre></div>
+<p>Change <code>gitUrl</code> to your fork. Set <code>gitRef</code> to a branch (following <code>main</code> is fine while learning), or to a tag or commit for stability. Commit and push. Like any cluster change, it goes through the git operator.</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="bash">cd cluster-repo/$CLUSTER_REPO
+yq -i &#x27;.spec.repositories[0].gitUrl = &quot;https://github.com/my-org/jx3-pipeline-catalog&quot; |
+       .spec.repositories[0].gitRef = &quot;main&quot;&#x27; extensions/pipeline-catalog.yaml
+git commit -am &quot;chore: use my-org pipeline catalog&quot; &amp;&amp; git push</code></pre></div>
+<p>New imports and quickstarts now offer your packs. Existing apps keep the <code>uses:</code> lines they already have. Change those lines to <code>my-org/…</code> when you want an app to follow your fork. For a fork, pin <code>@</code> to a tag or commit: <code>@versionStream</code> resolves through the cluster's version stream, which tracks the community catalog.</p>
+<p><strong>3. Keep the charts up to date.</strong> The Helm charts in packs are managed with <strong>kpt</strong>: a <code>Kptfile</code> records which upstream they were copied from and at which version. To pull upstream updates manually:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="bash">jx gitops upgrade --ignore-yaml-error</code></pre></div>
+<h3 id="creating-a-custom-build-pack">Creating a custom build pack</h3>
+<p>Example: a <strong>Terraform</strong> pack. Terraform needs an environment to run in, not a deployment, so it has no Dockerfile, chart or preview, only pipelines.</p>
+<p><strong>1. Add a reusable task</strong> to your catalog fork at <code>tasks/terraform/pullrequest.yaml</code>:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: terraform-pr
+spec:
+  pipelineSpec:
+    tasks:
+    - name: terraform
+      taskSpec:
+        stepTemplate:
+          image: hashicorp/terraform:1.9
+          workingDir: /workspace/source
+        steps:
+        - name: terraform-fmt
+          script: terraform fmt -check -recursive
+        - name: terraform-init
+          script: terraform init -backend=false -input=false
+        - name: terraform-validate
+          script: terraform validate</code></pre></div>
+<p><strong>2. Add the pack</strong> at <code>packs/terraform/</code>. Its <code>.lighthouse/jenkins-x/</code> files reference the task:</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="">packs/terraform/
+└── .lighthouse/jenkins-x/
+    ├── triggers.yaml        # presubmit &quot;pr&quot; → pullrequest.yaml (copy from packs/go and trim)
+    └── pullrequest.yaml     # clone, then the terraform steps by name</code></pre></div>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml"># packs/terraform/.lighthouse/jenkins-x/pullrequest.yaml
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: pullrequest
+spec:
+  pipelineSpec:
+    tasks:
+    - name: from-build-pack
+      taskSpec:
+        stepTemplate:
+          image: uses:my-org/jx3-pipeline-catalog/tasks/terraform/pullrequest.yaml@v0.1.0
+          name: &quot;&quot;
+          workingDir: /workspace/source
+        steps:
+        - image: uses:jenkins-x/jx3-pipeline-catalog/tasks/git-clone/git-clone-pr.yaml@versionStream
+          name: &quot;&quot;
+        - name: terraform-fmt
+        - name: terraform-init
+        - name: terraform-validate
+  serviceAccountName: tekton-bot
+  timeout: 30m0s</code></pre></div>
+<p>For an app that <strong>is</strong> deployed, the pack also gets a <code>Dockerfile</code>, <code>charts/</code> and <code>preview/</code>. Copy them from the closest existing pack and adapt them.</p>
+<p><strong>3. Tag the fork</strong> (<code>git tag v0.1.0 &amp;&amp; git push --tags</code>) so the <code>@v0.1.0</code> reference resolves.</p>
+<p><strong>4. Use it:</strong></p>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="bash">jx project import --pack terraform --dry-run   # see which files would be added
+jx project import --pack terraform
+# test a pack before pushing it, from a local clone of your catalog:
+jx project import --pipeline-catalog-dir ~/code/jx3-pipeline-catalog --pack terraform --dry-run</code></pre></div>
+<p>Open a PR in the imported repo. The three Terraform steps should appear in <code>jx pipeline log</code>.</p>
+<h3 id="why-a-custom-catalog-matters-for-speed">Why a custom catalog matters for speed</h3>
+<p>A team catalog turns <strong>your standards into the default</strong>. Security scans, test gates, image-signing steps and resource limits written once in your catalog reach every new repo on import, and existing repos the next time they move their <code>uses:</code> reference forward. That works the same for human developers and AI agents: an agent that imports or creates a service gets your pipeline with nothing extra to remember. See section 9.</p>
+<hr>
+<h2 id="6-staging-and-production-environments">6. Staging and production environments</h2>
 <p>Environments are set in **<code>jx-requirements.yml</code> in the cluster repo**:</p>
 <div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="yaml">apiVersion: core.jenkins-x.io/v4beta1
 kind: Requirements
@@ -557,7 +677,7 @@ jx updatebot sync --source-env staging --target-env production   # copy every st
 <p>This opens a single PR to production that adds missing apps and brings versions in line with staging. Review it like a release: it is the state you have already tested.</p>
 <p><strong>Team habit:</strong> merge or close production promotion PRs every day, and run the sync before each planned production release. Approving that one sync PR is your release.</p>
 <hr>
-<h2 id="6-conventions">6. Conventions</h2>
+<h2 id="7-conventions">7. Conventions</h2>
 <p>These are the rules Jenkins X expects, written for a team to adopt:</p>
 <div class="scroll"><table><thead><tr><th>Area</th><th>Convention</th></tr></thead><tbody><tr><td data-l="Area">Branching</td><td data-l="Convention">Trunk-based: short-lived branches and PRs into <code>main</code>. No long-lived <code>develop</code> branch</td></tr><tr><td data-l="Area">Commits</td><td data-l="Convention"><a href="https://www.conventionalcommits.org/">Conventional Commits</a> (<code>feat:</code>, <code>fix:</code>, <code>chore:</code>, <code>feat!:</code>). The release step uses them to bump the semver and write the changelog</td></tr><tr><td data-l="Area">Versions</td><td data-l="Convention">One immutable version per merge (<code>v1.4.0</code>), shared by the image tag, chart version and git tag</td></tr><tr><td data-l="Area">Config</td><td data-l="Convention">Everything in Git. Change environments only through PRs to GitOps repos</td></tr><tr><td data-l="Area">Review</td><td data-l="Convention">An <code>OWNERS</code> file in each repo lists <code>approvers</code> and <code>reviewers</code>. <code>/lgtm</code> plus <code>/approve</code> lets Lighthouse merge</td></tr><tr><td data-l="Area">Environments</td><td data-l="Convention">Previews are disposable. Staging is <code>Auto</code>. Production is <code>Manual</code> and needs a human approval</td></tr><tr><td data-l="Area">Pipelines</td><td data-l="Convention">Reuse the catalog with <code>uses:</code> and override only the steps you must</td></tr><tr><td data-l="Area">Secrets</td><td data-l="Convention">External Secrets backed by a vault or the cloud's secret manager. Never in Git</td></tr></tbody></table></div>
 <p>Example <code>OWNERS</code>:</p>
@@ -571,17 +691,17 @@ reviewers:
 <p>ChatOps commands you will use every day:</p>
 <div class="scroll"><table><thead><tr><th>Command</th><th>Effect</th></tr></thead><tbody><tr><td data-l="Command"><code>/lgtm</code></td><td data-l="Effect">Reviewer approval (adds the <code>lgtm</code> label)</td></tr><tr><td data-l="Command"><code>/approve</code></td><td data-l="Effect">Approver sign-off. Must be in <code>OWNERS</code></td></tr><tr><td data-l="Command"><code>/hold</code>, <code>/hold cancel</code></td><td data-l="Effect">Block or unblock the merge</td></tr><tr><td data-l="Command"><code>/retest</code>, <code>/test this</code>, <code>/test &lt;context&gt;</code></td><td data-l="Effect">Rerun pipelines</td></tr><tr><td data-l="Command"><code>/override &lt;context&gt;</code></td><td data-l="Effect">Treat a failing check as passed (use sparingly)</td></tr><tr><td data-l="Command"><code>/assign @user</code>, <code>/cc @user</code></td><td data-l="Effect">Route the review</td></tr><tr><td data-l="Command"><code>/ok-to-test</code></td><td data-l="Effect">Allow pipelines on a PR from an outside contributor</td></tr></tbody></table></div>
 <hr>
-<h2 id="7-does-jenkins-x-make-developers-faster">7. Does Jenkins X make developers faster?</h2>
+<h2 id="8-does-jenkins-x-make-developers-faster">8. Does Jenkins X make developers faster?</h2>
 <p>Partly. Here is where it helps and where it doesn't.</p>
 <p><strong>Where it helps</strong></p>
-<ul><li><strong>Time to first deploy is short.</strong> A new service goes from <code>jx project quickstart</code> to a running app in staging with no hand-written pipeline, Dockerfile or chart. That removes platform tickets.</li><li><strong>Preview per PR.</strong> Reviewers click a link instead of checking out code. This is the biggest gain in practice, and it also matters for AI agents (§8).</li><li><strong>Every merge is a release.</strong> Semantic versioning, changelogs and promotion are automatic, so lead time goes down and the size of each deploy stays small.</li><li><strong>GitOps audit trail.</strong> Who deployed what and when is in Git history. Rollback is a revert.</li><li><strong>Same path for every service.</strong> One workflow across repos lowers the mental load and makes onboarding faster.</li></ul>
+<ul><li><strong>Time to first deploy is short.</strong> A new service goes from <code>jx project quickstart</code> to a running app in staging with no hand-written pipeline, Dockerfile or chart. That removes platform tickets.</li><li><strong>Preview per PR.</strong> Reviewers click a link instead of checking out code. This is the biggest gain in practice, and it also matters for AI agents (§9).</li><li><strong>Every merge is a release.</strong> Semantic versioning, changelogs and promotion are automatic, so lead time goes down and the size of each deploy stays small.</li><li><strong>GitOps audit trail.</strong> Who deployed what and when is in Git history. Rollback is a revert.</li><li><strong>Same path for every service.</strong> One workflow across repos lowers the mental load and makes onboarding faster.</li></ul>
 <p><strong>Where it costs</strong></p>
 <ul><li><strong>It needs Kubernetes</strong>, and someone has to run Jenkins X: upgrades, Tekton, Lighthouse, webhooks. Expect real platform work.</li><li><strong>Debugging is harder.</strong> A failed step is a pod in Tekton. Learn <code>jx pipeline log</code> and <code>kubectl -n jx get pods</code>.</li><li><strong>The community is smaller</strong> than GitHub Actions + Argo CD or Flux. Check how active the project is before you commit a team to it.</li><li><strong>It is opinionated.</strong> It helps teams that accept trunk-based development, semver and GitOps. It fights teams that don't.</li></ul>
 <p><strong>Rule of thumb:</strong> it is worth it with several services on Kubernetes and a team that will follow the conventions. For one or two services, GitHub Actions plus Argo CD is usually less work.</p>
 <p><strong>Measure it</strong>, don't assume it. Track the four DORA metrics before and after you adopt it:</p>
 <div class="scroll"><table><thead><tr><th>Metric</th><th>Where Jenkins X provides the data</th></tr></thead><tbody><tr><td data-l="Metric">Deployment frequency</td><td data-l="Where Jenkins X provides the data">Merged promotion PRs per environment</td></tr><tr><td data-l="Metric">Lead time for changes</td><td data-l="Where Jenkins X provides the data">PR opened → production promotion merged</td></tr><tr><td data-l="Metric">Change failure rate</td><td data-l="Where Jenkins X provides the data">Reverted or rolled-back promotions ÷ total promotions</td></tr><tr><td data-l="Metric">Time to restore</td><td data-l="Where Jenkins X provides the data">Incident start → fix promoted</td></tr></tbody></table></div>
 <hr>
-<h2 id="8-using-jenkins-x-with-ai-coding-agents">8. Using Jenkins X with AI coding agents</h2>
+<h2 id="9-using-jenkins-x-with-ai-coding-agents">9. Using Jenkins X with AI coding agents</h2>
 <p>Jenkins X suits agents because <strong>everything is a PR, and every PR gets an automatic, objective check</strong>: pipeline results plus a live preview. An agent can run the whole loop without cluster credentials. The humans keep the decisions that matter.</p>
 <h3 id="the-loop">The loop</h3>
 <div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang=""> ┌──────────────────────────────────────────────────────────────────┐
@@ -601,9 +721,9 @@ reviewers:
 <h3 id="checks-that-let-you-trust-agent-output">Checks that let you trust agent output</h3>
 <p>Add these to <code>pullrequest.yaml</code> as required checks:</p>
 <ul><li>unit and integration tests, plus a coverage floor for changed lines</li><li>lint and format</li><li>dependency and image vulnerability scan (e.g. Trivy or Grype)</li><li>secret scanning</li><li>e2e smoke test against the preview</li><li>a policy check that fails if a PR from an agent touches <code>OWNERS</code>, <code>.lighthouse/</code>, or files in the GitOps repo</li></ul>
-<p>If a check isn't required, agents and humans will both skip it under pressure.</p>
+<p>If a check isn't required, agents and humans will both skip it under pressure. Put these steps in a <strong>team pipeline catalog</strong> (section 5), so every repo, including the ones agents create, gets them on import.</p>
 <hr>
-<h2 id="9-team-standards-for-shipping-fast-and-safely">9. Team standards for shipping fast and safely</h2>
+<h2 id="10-team-standards-for-shipping-fast-and-safely">10. Team standards for shipping fast and safely</h2>
 <p>A <strong>definition of done</strong> for any feature, written by a human or an agent:</p>
 <ul class="tasks"><li>There is an issue with acceptance criteria</li><li>Tests are written first, or at least in the same PR</li><li>Conventional commit message</li><li>PR is under about 400 changed lines and does one thing</li><li>All required checks are green, including the preview e2e test</li><li>A reviewer looked at the preview, not only the diff</li><li>New behaviour is behind a <strong>feature flag</strong> if it is risky. Merge dark and turn it on later</li><li>Logs, metrics and an alert exist for the new code path</li><li>Rollback is known: revert the promotion PR, or turn off the flag</li></ul>
 <p><strong>Feature flags plus continuous promotion</strong> let unfinished work merge to <code>main</code> and reach staging every day without waiting for a release train. That is how trunk-based teams ship quickly.</p>
@@ -611,7 +731,7 @@ reviewers:
 <div class="scroll"><table class="stack"><thead><tr><th>Environment</th><th>Who</th><th>When</th></tr></thead><tbody><tr><td data-l="Environment">Preview</td><td data-l="Who">automatic</td><td data-l="When">every push to a PR</td></tr><tr><td data-l="Environment">Staging</td><td data-l="Who">automatic (<code>Auto</code>)</td><td data-l="When">every merge</td></tr><tr><td data-l="Environment">Production</td><td data-l="Who">human <code>/approve</code> (<code>Manual</code>)</td><td data-l="When">after staging checks pass. Daily, or more often as confidence grows</td></tr></tbody></table></div>
 <p>Once your change failure rate stays low, consider moving production to <code>Auto</code> for low-risk services and adding a canary or progressive rollout.</p>
 <hr>
-<h2 id="10-cheat-sheet">10. Cheat sheet</h2>
+<h2 id="11-cheat-sheet">11. Cheat sheet</h2>
 <div class="code"><button class="copy" type="button">Copy</button><pre><code data-lang="bash"># projects
 jx project quickstart
 jx project import [--pack go] [--dry-run]

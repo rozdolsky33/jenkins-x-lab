@@ -6,12 +6,13 @@ This guide continues from the kind setup in this repo's [README](../README.md). 
 2. [Creating a new project (quickstart)](#2-create-a-new-project-quickstart)
 3. [Importing an existing project](#3-import-an-existing-project)
 4. [What the CI/CD workflow does, step by step](#4-the-cicd-workflow-step-by-step)
-5. [Staging and production environments](#5-staging-and-production-environments)
-6. [Jenkins X conventions](#6-conventions)
-7. [Does it make developers faster?](#7-does-jenkins-x-make-developers-faster)
-8. [Using Jenkins X with AI coding agents](#8-using-jenkins-x-with-ai-coding-agents)
-9. [Team standards for shipping fast and safely](#9-team-standards-for-shipping-fast-and-safely)
-10. [Cheat sheet](#10-cheat-sheet)
+5. [Pipeline catalogs and build packs](#5-pipeline-catalogs-and-build-packs)
+6. [Staging and production environments](#6-staging-and-production-environments)
+7. [Jenkins X conventions](#7-conventions)
+8. [Does it make developers faster?](#8-does-jenkins-x-make-developers-faster)
+9. [Using Jenkins X with AI coding agents](#9-using-jenkins-x-with-ai-coding-agents)
+10. [Team standards for shipping fast and safely](#10-team-standards-for-shipping-fast-and-safely)
+11. [Cheat sheet](#11-cheat-sheet)
 
 > **Docs:** `jenkins-x.io/v3/...` currently redirects to `jayex.io/v3/...`. The paths are the same. The command flags below come from those reference pages, checked in December 2026.
 
@@ -697,7 +698,208 @@ How to keep previews efficient:
 
 ---
 
-## 5. Staging and production environments
+## 5. Pipeline catalogs and build packs
+
+When you run `jx project import` or `jx project quickstart`, a pipeline starts without you writing one. That comes from the **pipeline catalog** and its **build packs**: Jenkins X detects your language and adds a ready-made pipeline, Dockerfile and Helm chart. When your build, tests or deployment don't fit those defaults, you extend the catalog instead of fighting it.
+
+By the end of this section you can:
+
+- describe what is in the Jenkins X pipeline catalog
+- create a custom catalog
+- use a custom build pack
+
+### What's in the catalog
+
+The default catalog is the GitHub repo [`jenkins-x/jx3-pipeline-catalog`](https://github.com/jenkins-x/jx3-pipeline-catalog). It has three kinds of content:
+
+```
+jx3-pipeline-catalog/
+├── packs/      one folder per build pack: go/, javascript/, maven/, python/ …
+│               (what an app repo receives on import)
+├── tasks/      reusable pipeline steps, grouped by language or tool: go/, javascript/, git-clone/ …
+│               (what the app's .lighthouse files reference with uses:)
+└── shared Helm chart and preview templates, copied into the packs with kpt
+```
+
+| Part | What it holds | Where it ends up |
+|---|---|---|
+| **Tasks** | `pullrequest.yaml` and `release.yaml` for each language, plus shared pieces such as `git-clone` used by many pipelines | **Referenced**, not copied. Your `.lighthouse/jenkins-x/*.yaml` points at them with `uses:…tasks/go/release.yaml@versionStream`, so catalog fixes reach every repo |
+| **Helm charts** | A default chart (`charts/`) for staging and production, and a `preview/` helmfile for preview environments | **Copied** into your app repo on import. You own and edit them there |
+| **Packs** | One folder per language or tool, putting the pieces together | **Copied** into your app repo on import (see below) |
+
+The **`preview/`** helmfile is what the `promote-jx-preview` step hands to the `jx preview` plugin to create a preview for each PR. Edit it in your repo to customize previews, as shown in section 4.
+
+### What a build pack contains
+
+A build pack is a folder holding everything needed to build and deploy one kind of app. The Go pack looks like this:
+
+```
+packs/go/
+├── .lighthouse/jenkins-x/
+│   ├── pullrequest.yaml   # PR pipeline: steps by name, uses: tasks/go/pullrequest.yaml
+│   ├── release.yaml       # release pipeline: uses: tasks/go/release.yaml
+│   └── triggers.yaml      # which pipeline runs on which event
+├── Dockerfile             # how the app's image is built
+├── Makefile               # build and test commands the pipeline calls
+├── charts/                # Helm chart for staging and production
+│   └── …                  #   Chart.yaml, values.yaml, templates/
+└── preview/               # helmfile for preview environments
+    └── helmfile.yaml
+```
+
+The general pattern:
+
+| File | Purpose | Needed? |
+|---|---|---|
+| `Dockerfile` | Build the deployable image | Only if the app is deployed |
+| `charts/` | Kubernetes resources for staging and production | Only if deployed |
+| `preview/` | Resources for preview environments | Only if deployed |
+| `.lighthouse/jenkins-x/` | Pipelines and triggers | **Always** |
+| scripts or `Makefile` | Compile, test, deploy commands | Usually |
+
+**How a pack is chosen.** `jx project import` scans your files. `.go` files select `go`, `package.json` selects `javascript`, `pom.xml` selects `maven`, and so on. It then copies that pack into your repo. Override the choice with `--pack <name>`, or skip the copied Dockerfile and chart with `--no-pack`.
+
+### How the pieces reference each other
+
+```
+your app repo                                  pipeline catalog
+.lighthouse/jenkins-x/release.yaml   ──uses:──▶ tasks/go/release.yaml     (real step definitions)
+   steps: git-clone, jx-variables,              tasks/git-clone/…         (shared by every pack)
+          build-make-build, …
+```
+
+The files in `.lighthouse/jenkins-x/` are the **starting point** of the pipeline. Their `uses:` lines point at Task files in the catalog. A `uses:` line can point at **any** Git repo, so standards can live at three levels:
+
+| Level | Where | Example |
+|---|---|---|
+| Global | The community catalog | `uses:jenkins-x/jx3-pipeline-catalog/tasks/go/release.yaml@versionStream` |
+| Team or company | Your fork or your own catalog repo | `uses:my-org/jx3-pipeline-catalog/tasks/go/release.yaml@v1.2.0` |
+| One repo | `.lighthouse/jenkins-x/` in the app | Added or overridden steps (section 4) |
+
+### Creating a custom catalog
+
+**1. Fork the catalog:**
+
+```bash
+gh repo fork jenkins-x/jx3-pipeline-catalog --org my-org --clone
+```
+
+**2. Point your cluster at it.** In the **cluster repo** (`$CLUSTER_REPO` in this lab), edit `extensions/pipeline-catalog.yaml`. The default looks like this:
+
+```yaml
+apiVersion: project.jenkins-x.io/v1alpha1
+kind: PipelineCatalog
+metadata:
+  creationTimestamp: null
+spec:
+  repositories:
+  - id: jx3-pipeline-catalog
+    label: JX3 Pipeline Catalog
+    gitUrl: https://github.com/jenkins-x/jx3-pipeline-catalog
+    gitRef: master          # check the file in your cluster repo for the current value
+```
+
+Change `gitUrl` to your fork. Set `gitRef` to a branch (following `main` is fine while learning), or to a tag or commit for stability. Commit and push. Like any cluster change, it goes through the git operator.
+
+```bash
+cd cluster-repo/$CLUSTER_REPO
+yq -i '.spec.repositories[0].gitUrl = "https://github.com/my-org/jx3-pipeline-catalog" |
+       .spec.repositories[0].gitRef = "main"' extensions/pipeline-catalog.yaml
+git commit -am "chore: use my-org pipeline catalog" && git push
+```
+
+New imports and quickstarts now offer your packs. Existing apps keep the `uses:` lines they already have. Change those lines to `my-org/…` when you want an app to follow your fork. For a fork, pin `@` to a tag or commit: `@versionStream` resolves through the cluster's version stream, which tracks the community catalog.
+
+**3. Keep the charts up to date.** The Helm charts in packs are managed with **kpt**: a `Kptfile` records which upstream they were copied from and at which version. To pull upstream updates manually:
+
+```bash
+jx gitops upgrade --ignore-yaml-error
+```
+
+### Creating a custom build pack
+
+Example: a **Terraform** pack. Terraform needs an environment to run in, not a deployment, so it has no Dockerfile, chart or preview, only pipelines.
+
+**1. Add a reusable task** to your catalog fork at `tasks/terraform/pullrequest.yaml`:
+
+```yaml
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: terraform-pr
+spec:
+  pipelineSpec:
+    tasks:
+    - name: terraform
+      taskSpec:
+        stepTemplate:
+          image: hashicorp/terraform:1.9
+          workingDir: /workspace/source
+        steps:
+        - name: terraform-fmt
+          script: terraform fmt -check -recursive
+        - name: terraform-init
+          script: terraform init -backend=false -input=false
+        - name: terraform-validate
+          script: terraform validate
+```
+
+**2. Add the pack** at `packs/terraform/`. Its `.lighthouse/jenkins-x/` files reference the task:
+
+```
+packs/terraform/
+└── .lighthouse/jenkins-x/
+    ├── triggers.yaml        # presubmit "pr" → pullrequest.yaml (copy from packs/go and trim)
+    └── pullrequest.yaml     # clone, then the terraform steps by name
+```
+
+```yaml
+# packs/terraform/.lighthouse/jenkins-x/pullrequest.yaml
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: pullrequest
+spec:
+  pipelineSpec:
+    tasks:
+    - name: from-build-pack
+      taskSpec:
+        stepTemplate:
+          image: uses:my-org/jx3-pipeline-catalog/tasks/terraform/pullrequest.yaml@v0.1.0
+          name: ""
+          workingDir: /workspace/source
+        steps:
+        - image: uses:jenkins-x/jx3-pipeline-catalog/tasks/git-clone/git-clone-pr.yaml@versionStream
+          name: ""
+        - name: terraform-fmt
+        - name: terraform-init
+        - name: terraform-validate
+  serviceAccountName: tekton-bot
+  timeout: 30m0s
+```
+
+For an app that **is** deployed, the pack also gets a `Dockerfile`, `charts/` and `preview/`. Copy them from the closest existing pack and adapt them.
+
+**3. Tag the fork** (`git tag v0.1.0 && git push --tags`) so the `@v0.1.0` reference resolves.
+
+**4. Use it:**
+
+```bash
+jx project import --pack terraform --dry-run   # see which files would be added
+jx project import --pack terraform
+# test a pack before pushing it, from a local clone of your catalog:
+jx project import --pipeline-catalog-dir ~/code/jx3-pipeline-catalog --pack terraform --dry-run
+```
+
+Open a PR in the imported repo. The three Terraform steps should appear in `jx pipeline log`.
+
+### Why a custom catalog matters for speed
+
+A team catalog turns **your standards into the default**. Security scans, test gates, image-signing steps and resource limits written once in your catalog reach every new repo on import, and existing repos the next time they move their `uses:` reference forward. That works the same for human developers and AI agents: an agent that imports or creates a service gets your pipeline with nothing extra to remember. See section 9.
+
+---
+
+## 6. Staging and production environments
 
 Environments are set in **`jx-requirements.yml` in the cluster repo**:
 
@@ -781,7 +983,7 @@ This opens a single PR to production that adds missing apps and brings versions 
 
 ---
 
-## 6. Conventions
+## 7. Conventions
 
 These are the rules Jenkins X expects, written for a team to adopt:
 
@@ -822,14 +1024,14 @@ ChatOps commands you will use every day:
 
 ---
 
-## 7. Does Jenkins X make developers faster?
+## 8. Does Jenkins X make developers faster?
 
 Partly. Here is where it helps and where it doesn't.
 
 **Where it helps**
 
 - **Time to first deploy is short.** A new service goes from `jx project quickstart` to a running app in staging with no hand-written pipeline, Dockerfile or chart. That removes platform tickets.
-- **Preview per PR.** Reviewers click a link instead of checking out code. This is the biggest gain in practice, and it also matters for AI agents (§8).
+- **Preview per PR.** Reviewers click a link instead of checking out code. This is the biggest gain in practice, and it also matters for AI agents (§9).
 - **Every merge is a release.** Semantic versioning, changelogs and promotion are automatic, so lead time goes down and the size of each deploy stays small.
 - **GitOps audit trail.** Who deployed what and when is in Git history. Rollback is a revert.
 - **Same path for every service.** One workflow across repos lowers the mental load and makes onboarding faster.
@@ -854,7 +1056,7 @@ Partly. Here is where it helps and where it doesn't.
 
 ---
 
-## 8. Using Jenkins X with AI coding agents
+## 9. Using Jenkins X with AI coding agents
 
 Jenkins X suits agents because **everything is a PR, and every PR gets an automatic, objective check**: pipeline results plus a live preview. An agent can run the whole loop without cluster credentials. The humans keep the decisions that matter.
 
@@ -896,11 +1098,11 @@ Add these to `pullrequest.yaml` as required checks:
 - e2e smoke test against the preview
 - a policy check that fails if a PR from an agent touches `OWNERS`, `.lighthouse/`, or files in the GitOps repo
 
-If a check isn't required, agents and humans will both skip it under pressure.
+If a check isn't required, agents and humans will both skip it under pressure. Put these steps in a **team pipeline catalog** (section 5), so every repo, including the ones agents create, gets them on import.
 
 ---
 
-## 9. Team standards for shipping fast and safely
+## 10. Team standards for shipping fast and safely
 
 A **definition of done** for any feature, written by a human or an agent:
 
@@ -928,7 +1130,7 @@ Once your change failure rate stays low, consider moving production to `Auto` fo
 
 ---
 
-## 10. Cheat sheet
+## 11. Cheat sheet
 
 ```bash
 # projects
